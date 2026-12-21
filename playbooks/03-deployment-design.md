@@ -32,7 +32,7 @@ first real import's numbers.**
 | Peak extra disk during an import | ~+4 GB | ~+18 GB |
 | Peak import memory | ~1–1.5 GB | ~2–4 GB |
 | Import time (24 threads) | ~6–12 min | ~20–25 min |
-| Monthly update: diffs → full re-import | mins, small diffs | ~20–25 min, bigger diffs; 17.5 GB full-download fallback |
+| Weekly update: diffs → full re-import | mins, small diffs | ~20–25 min, bigger diffs; 17.5 GB full-download fallback |
 
 Serving memory barely moves with index size (upstream: Europe 232 MB idle; three continents 713 MB),
 because the index lives in page cache. Either way it is small next to the host's 58 GB free.
@@ -53,13 +53,13 @@ busy at ~86 % of one core; Plex, *arr stack idle. So ~23 threads are free.
 - **First import** (one-time): ~20–25 min with `--threads` default (all cores). Capped with
   `--threads 12` it takes roughly twice as long at half the load. Scheduling it when Plex is quiet
   keeps NVENC transcode latency untouched.
-- **Monthly update**: the re-import is the same burst, ~20–25 min once a month. The host timer should
+- **Weekly update**: the same burst, ~20–25 min once a week. The host cron entry should
   pass `--threads 12` (global flag, not stored in the source) and run in the early morning
   (e.g. 03:00 on the 1st).
 - **Serving**: idle almost nothing. A lone search uses one partition per core — with two partitions
   (`ca`, `us`) at most 2 cores per query. Not a factor.
 
-Rule of thumb: CPU cost is three bounded bursts (build, first import, monthly update); between them
+Rule of thumb: CPU cost is three bounded bursts (build, first import, weekly update); between them
 the process is a memory-mapped reader.
 
 With diffs, base PBFs stay in `<data>/.base/` → 17.5 GB of base extracts on disk alongside the index.
@@ -93,7 +93,7 @@ Host donatello is already `America/Vancouver` (`/etc/timezone` and `/etc/localti
 NTP active). Note: tzdata 2026f puts BC on permanent UTC-7 labelled MST; `date` showing `MST` is
 correct, not a misconfiguration.
 
-- **Scheduling is host-local**: the systemd timer / cron for the monthly update runs in host local
+- **Scheduling is host-local**: the cron entry for the weekly update runs in host local
   time, so 03:00 means 03:00 Vancouver with no extra work.
 - **geors logs are UTC**: `tracing_subscriber::fmt` default timer (no local-time formatter in the
   code). Setting `TZ=America/Vancouver` in compose is harmless and can be added for tidiness, but it
@@ -123,7 +123,7 @@ Reliable on integrity, weak on retry:
   body streaming has no overall cap.
 
 Operational mitigations we control (no code change): the update wrapper script retries the
-`docker compose run … update` a few times on non-zero exit; a weekly run instead of monthly keeps each
+`docker compose run … update` a few times on non-zero exit; a weekly run **instead of a 30-day one** keeps each
 diff batch at ~7 files rather than ~30, reducing the chance a mid-diff failure triggers an 11.5 GB
 full re-download. **Settled 2026-12-21: weekly, Sunday 03:00 host local (America/Vancouver).**
 The wrapper must also verify the fold-in after each run: wait for the server to pick up the new
@@ -169,16 +169,16 @@ requirement. Nothing else needs a volume.
    later. Compose `healthcheck` can use `CMD ["/usr/local/bin/geors", "info"]`-style trick only if the
    binary stays on PATH — confirm at build.
 
-## Monthly self-update (proposed)
+## Weekly self-update (settled 2026-12-21)
 
 Recommendation: **external**, not in-server.
 
-- Host systemd timer (or cron), monthly: `docker compose -f ~/geo/deploy/docker-compose.yml run --rm geors update --prune-originals >> ~/geo/deploy/logs/update.log 2>&1`
+- Host **cron** entry, weekly Sunday 03:00 — **installed on 10.0.0.242** (GR-94, verified 2026-12-21; there is no systemd timer, `list-timers` shows 0): `docker compose -f ~/geo/deploy/docker-compose.yml run --rm geors update --prune-originals >> ~/geo/deploy/logs/update.log 2>&1`
 - Server's `watch_interval` (30 s) sees the new `GENERATION` and hot-swaps; in-flight requests finish.
 - Why external over `[updates] enabled = true, interval = "720h"`: the rebuild runs as a separate
   short-lived container, its memory and failure are isolated from the serving process, and the log
   is a file the operator can read. In-server is a config-only fallback if a timer is unwanted.
-- Monthly cadence is compatible with diffs: Geofabrik keeps 100 daily diffs and geors falls back to
+- Weekly cadence is compatible with diffs: Geofabrik keeps 100 daily diffs and geors falls back to
   a full download beyond 90, so a month of diffs still applies incrementally (≈ 30 files per source).
 - A run also refreshes the importance cache if `--importance` is configured.
 
@@ -254,5 +254,5 @@ the host becomes a self-refreshing custom source.
 3. Import the five sources; run the verification checklist in `04-operations-runbook.md`.
 4. Measure real field coverage (how many POIs carry phone/website/hours/brand per region) and
    record the numbers here.
-5. Install the monthly update timer.
+5. **Confirm** the weekly cron entry rather than installing one — it has been in place since 2026-12-21 (GR-94), and a second line makes one weekly run exit `ERROR: another update is already running` (`update.sh`'s `flock -n 9`).
 

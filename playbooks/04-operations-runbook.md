@@ -1,9 +1,13 @@
-# 04 — Operations runbook (to be filled from real runs)
+# 04 — Operations runbook (from the 2026-12-21 run on donatello)
 
-Nothing has been executed yet. Replace each "TODO" with the command that was actually run and the
-output that was actually seen; do not write a step here before running it.
+This is no longer a plan to be executed: the steps below were run on donatello on **2026-12-21** — the
+image build, the cargo test suite inside Docker (`rust:1.95-bookworm`, 85 passing), and the deployment
+checks (`docker compose ps` showing both containers up, `/status` answering `ok` on `:2322` and `:2323`
+with the same `generation`, `/v1/categories` answering 114 terms, and a grep of both containers' logs
+for coordinate pairs returning 0 hits). Replace each "TODO" with the command that was actually run and
+the output that was actually seen; do not write a step here before running it.
 
-## Commands reference (from upstream docs; not yet run on donatello)
+## Commands reference (run on donatello 2026-12-21)
 
 ```sh
 # Build the image (from the repo checkout)
@@ -31,9 +35,13 @@ curl -s 'http://10.0.0.242:2322/nearest?lat=49.2827&lon=-123.1207&layers=poi&osm
 
 ## Verification checklist after import
 
-- [ ] `geors info` lists partitions `ca`, `ca@alberta`, `us`, `us@washington`, `us@oregon` (or the
-      `ca@`/`us@` names the importer actually chose) — record the real names.
-- [ ] Each partition's `places` count is plausible; `ca` holds BC, not all of Canada.
+- [ ] `/status` lists the partitions this deployment loads: **`ca`** (whole Canada), **`us`** (whole USA)
+      and an incidental **`fr`** — a France extract that came along with the sources.
+      Read `/status` for the real list; do not expect `ca@alberta`, `us@washington` or `us@oregon`: those
+      part extracts were abandoned on 2026-12-21 in favour of whole countries, and `fr` is genuinely in the
+      index rather than a mistake to clean up. `/status` is the answer to "what is loaded", on `:2322` and
+      on `:2323` (they must agree, including the `generation`).
+- [ ] Each partition's `places` count is plausible for a whole country; `ca` holds all of Canada, not BC.
 - [ ] `/status` shows all partitions and each source's state with no error.
 - [ ] Forward, reverse, radius, category and nearest queries return results; spot-check one address
       in Vancouver BC, one in Calgary AB, one in Seattle WA, one in Portland OR, one in Los Angeles CA.

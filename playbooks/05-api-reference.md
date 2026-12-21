@@ -2071,7 +2071,7 @@ Two differences, both deliberate:
 | Route | `limit` | Radius | Notes |
 |---|---|---|---|
 | `/v1/nearby` | default 20, max 100 | default 1000 m, max 5000 m | window 500 |
-| `/v1/nearest` | `count` default 3, max 20 | `max_radius` default 20000 m | ladder from 250 m |
+| `/v1/nearest` | `count` default 3, max 20 | `max_radius` default 20000 m, max **100000 m** | ladder from 250 m |
 | `/v1/geocode` | default 1, max 20 | — | `near_lat`/`near_lon` bias only |
 | `/v1/reverse` | fixed 10 (`GEORS_REVERSE_LIMIT`) | default 1000 m, max 50000 m | |
 | `/v1/place` | — | — | one place |
@@ -2079,6 +2079,17 @@ Two differences, both deliberate:
 | `/v1/search/within` | default 20, max 100 | default 2000 m, max 50000 m | window 500 |
 | `/v1/batch` | max 50 items | — | ≤8 calls in flight |
 | `/v1/corridor` | default 50, max 200 | `width` default 200 m, max 2000 m | ≤100 points, ≤120 samples |
+
+**The message names a parameter you did not send.** `nearest` validates `count` and `max_radius`
+through the shared parameter helper (`src/params.rs:44-65`), so the text is the helper's, not the
+route's: `count=25` is answered `'limit' must be at most 20`, and `max_radius=150000` is answered
+`'radius' must be at most 100000 metres` (`max_radius`'s cap is
+`ABSOLUTE_MAX_RADIUS_M = 100_000.0`, `src/v1/nearest.rs:28-29`, checked at `:97-107`). A zero or
+negative `max_radius` is `'radius' must be a positive number of metres`. Each refusal is a 400 and
+each is correct — but **do not parse the parameter name out of the message** to learn which field you got
+wrong: the caller already knows what it sent, and the wording belongs to a helper shared by several
+routes, so it may be reworded without notice. Match on the status code and the field you filled in,
+never on the string.
 
 **The corridor's trade-off**: the route is sampled every `width` metres, one radius query per
 sample, capped at 120 samples (`GEORS_CORRIDOR_MAX_SAMPLES`). A route that needs more is
@@ -2105,22 +2116,48 @@ matters; each sample is one engine query.
   `/v1/categories` → 114 terms, `/v1/nearby` → 503 `busy` with the message naming the import
   command, and `/metrics` → `geors_partitions 0` with the build info line *(observed)*.
 
+**Verified against the live deployment** (2026-12-21, `10.0.0.242`, both containers up, `/status`
+answering `ok` on `:2322` and `:2323` with the same `generation`):
+
+- **The logs carry no coordinates** — a grep of both containers' logs for a `lat`/`lon` pair
+  returned **0 hits** *(observed 2026-12-21)*.
+- **The walk §17.15 describes is the walk the service performs**: six requests at
+  `radius=5000&limit=100`, each following the previous `next_cursor`, returned **five pages of 100
+  rows, each with a cursor, then a sixth page empty with `next_cursor: null` — 500 rows in total**
+  *(observed 2026-12-21)*.
+- **A place object carries 41 members**, read from `/v1/place` against the real index
+  *(observed 2026-12-21)*.
+- **`/v1/categories` answers 114 terms** against a loaded index — the same catalogue the image
+  answered with no data at all, which is the point: the list is the sidecar's, not the index's.
+- **The nearest three open places** — `of=restaurant&kind=category&count=3&open_now=true` at 12:25
+  MST returned **three** open places (11.1 / 123.1 / 165.2 m, `radius_used_m 250.0`), which is what
+  a caller wants and **not** what the same request returned an hour earlier: at 11:38 MST it
+  returned **one** (123.1 m, `radius_used_m 50000.0`), and `count=5` returned **four** at
+  `radius_used_m 50000.0`, all on the **same unfixed image**. The route reads the six nearest
+  restaurants and filters them; one of those six was open at 11:38 and three were open at 12:25.
+  **A single live reading therefore cannot tell this defect from lunchtime** — which is why the
+  proof of any repair is a pinned-clock test, and a live curl is corroboration with its hour
+  recorded *(observed 2026-12-21, twice, unchanged code)*.
+
 **Not verified:**
 
-- **No real data.** No partition has been imported on 10.0.0.242 (`/home/robchartier/geo/data`
-  holds only `import/` — the `.osm.pbf` sources), and importing is out of scope for this
-  branch. So no `/v1` response against `ca`/`us` has been observed: result counts, ranking
-  quality and latency on the real index are unmeasured. The handler tests prove the wiring on a
-  synthetic partition, not the answer quality on real OSM data.
-- **`open_now` against real `opening_hours` text.** The parser is unit-tested on the forms
-  listed in §17.13, but how much of the *deployment's* `opening_hours` data it can read is
-  unknown until the import runs and someone samples it. Expect `null` for the long tail
+- **Ranking quality and latency on the real index.** The readings above are single probes at one
+  hour, not a benchmark: nothing here says what a query costs at p95, or whether the ranking is any
+  good. The handler tests prove the wiring on a synthetic partition, not the answer quality on real
+  OSM data.
+- **Cold `/contains` timing.** The first call after a restart, with the page cache empty, has not
+  been timed; every reading above is a warm one.
+- **The interrupted update.** The claim that a run killed mid-import leaves the previous data
+  serving (atomic partition replacement, `GENERATION` last) is read from the source and has not
+  been tested by killing one.
+- **`open_now` over the deployment's own `opening_hours` text.** The parser is unit-tested on the
+  forms listed in §17.13; the import has run, but nobody has measured what share of the
+  *deployment's* `opening_hours` text it reads. Expect `null` for the long tail
   (`sunrise-sunset`, month selectors, free text).
 - **Timezone coverage beyond Canada/US/Australia** is a country-level table; a place in a
   multi-zone country outside those three gets its country's default zone, which may be an hour
   or more off.
-- **Latency and throughput** are unmeasured: no benchmark has been run on this service.
-- The compose entry in `~/geo/deploy` has not been added (out of scope for this branch).
+- **Throughput under concurrency** is unmeasured: no load test has been run on this service.
 
 ### 17.19 Recipes
 
