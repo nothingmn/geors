@@ -1,0 +1,22 @@
+# geors server configuration for donatello.
+# Mounted read-only at /etc/geors/geors.toml and passed with `serve --config`.
+# Key names and defaults follow geors.example.toml in the geors source tree.
+
+data_dir = "/data"
+bind = "0.0.0.0:2322"
+
+[api]
+# Limits left at the shipped defaults.
+default_limit = 10
+max_limit = 50
+reverse_radius_m = 1000.0
+max_radius_m = 500000.0
+# Browser consumers query this directly from the LAN.
+cors = true
+
+[updates]
+# Updates are driven from the host by ~/geo/deploy/update.sh on a weekly cron,
+# not from inside the server process.
+enabled = false
+# Pick up partitions rewritten by that external `geors update` run.
+watch_interval = "30s"

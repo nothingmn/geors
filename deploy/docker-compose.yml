@@ -1,0 +1,35 @@
+name: geors
+
+services:
+  geors:
+    build:
+      context: /home/robchartier/geo/geors
+    image: geors:local
+    restart: unless-stopped
+    ports:
+      - "0.0.0.0:2322:2322"
+    volumes:
+      - /home/robchartier/geo/data:/data
+      - /home/robchartier/geo/deploy/geors.toml:/etc/geors/geors.toml:ro
+    environment:
+      GEORS_DATA: /data
+      GEORS_BIND: 0.0.0.0:2322
+      RUST_LOG: info
+      TZ: America/Vancouver
+    command: ["serve", "--config", "/etc/geors/geors.toml"]
+
+  sidecar:
+    build:
+      context: /home/robchartier/geo/geors
+      dockerfile: sidecar/Dockerfile
+    image: geors-sidecar:local
+    restart: unless-stopped
+    ports:
+      - "0.0.0.0:2323:2323"
+    volumes:
+      - /home/robchartier/geo/data:/data
+    environment:
+      GEORS_DATA: /data
+      GEORS_BIND: 0.0.0.0:2323
+      GEORS_LOG: info
+      TZ: America/Vancouver
