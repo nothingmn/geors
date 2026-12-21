@@ -2038,10 +2038,18 @@ geors caps `limit` and has no `offset`, so a page cannot be "rows 20–40". Inst
 4. the next `limit` are returned, with `next_cursor` set when there may be more: because the
    page was full, or because the window was full.
 
+**`next_cursor` is evidence about the window, never about the data.** A full page always carries
+one. A short page that carries one means the window was full and the request's filter trimmed it —
+the walk continues. A short page with no cursor means the window was exhausted. **An empty page
+carries no cursor, and it means either that nothing inside the window matched or that the window was
+full and the filter emptied it — the two are indistinguishable, and a caller must read an empty page
+as "the walk may have been truncated", never as "there is nothing more".**
+
 **The consequence, stated plainly:** a result set larger than the window pages to the window
-and stops. Page 5 of a 2000-row `nearby` query returns rows 401–500 with `next_cursor: null`
-once the window is exhausted. Raise `GEORS_PAGE_WINDOW` if you page deeper than 500; the cost
-is one engine query returning more rows, not a memory blow-up.
+and stops. A 2000-row `nearby` query walked at `limit=100` returns five full pages of 100 — **each
+one carrying a `next_cursor`** — and the sixth request comes back empty with `next_cursor: null`:
+500 rows and then nothing, and that sixth page is not a page of data. Raise `GEORS_PAGE_WINDOW` if
+you page deeper than 500; the cost is one engine query returning more rows, not a memory blow-up.
 
 The cursor is opaque: base64url of a versioned record. It carries the sort key and the radius,
 so a follow-up request that omits `radius` looks at the same window. A malformed or invented
