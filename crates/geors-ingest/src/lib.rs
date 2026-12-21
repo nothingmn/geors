@@ -1075,6 +1075,104 @@ pub fn import_pbf(path: &Path, opts: &ImportOptions) -> Result<Import> {
 mod tests {
     use super::*;
 
+    /// An element's tags become a `Place` with every detail field filled.
+    #[test]
+    fn a_place_carries_its_detail_tags() {
+        let t = Tags::from_osm(
+            [
+                ("name", "Coffee House"),
+                ("amenity", "cafe"),
+                ("contact:phone", "+423 235 03 00"),
+                ("contact:website", "https://example.li/"),
+                ("email", "info@example.li"),
+                ("opening_hours", "Tu-Su 10:00-17:00"),
+                ("brand", "Starbucks"),
+                ("brand:wikidata", "Q37158"),
+                ("brand:wikipedia", "en:Starbucks"),
+                ("operator", "Starbucks Coffee"),
+                ("wikidata", "Q1"),
+                ("wikipedia", "de:Kaffeehaus"),
+                ("cuisine", "coffee_shop"),
+                ("wheelchair", "yes"),
+                ("takeaway", "yes"),
+                ("drive_through", "no"),
+                ("outdoor_seating", "yes"),
+                ("internet_access", "wlan"),
+                ("air_conditioning", "yes"),
+                ("smoking", "no"),
+                ("capacity", "40"),
+                ("stars", "3"),
+                ("image", "https://img.example/a.jpg"),
+                ("website:menu", "https://example.li/menu"),
+                ("ref", "LI-1234"),
+                ("survey:date", "2026-11-02"),
+                ("level", "1"),
+                ("addr:suite", "Suite 4"),
+                ("payment:cash", "yes"),
+                ("payment:credit_cards", "no"),
+                ("diet:vegan", "only"),
+                ("dogs", "leashed"),
+                ("reservation", "recommended"),
+                ("atm", "no"),
+                // Declined keys never arrive.
+                ("fax", "+423 235 03 99"),
+                ("description", "a cafe"),
+                ("toilets", "yes"),
+            ]
+            .into_iter(),
+        );
+        let c = tags::classify(&t, tags::ElementKind::Node).unwrap();
+        let p = make_place(OsmType::Node, 1, &t, &c, LonLat::new(9.5209, 47.1410), None);
+        assert_eq!(p.phone.as_deref(), Some("+423 235 03 00"));
+        assert_eq!(p.website.as_deref(), Some("https://example.li/"));
+        assert_eq!(p.email.as_deref(), Some("info@example.li"));
+        assert_eq!(p.opening_hours.as_deref(), Some("Tu-Su 10:00-17:00"));
+        assert_eq!(p.brand.as_deref(), Some("Starbucks"));
+        assert_eq!(p.brand_wikidata.as_deref(), Some("Q37158"));
+        assert_eq!(p.brand_wikipedia.as_deref(), Some("en:Starbucks"));
+        assert_eq!(p.operator.as_deref(), Some("Starbucks Coffee"));
+        assert_eq!(p.wikidata.as_deref(), Some("Q1"));
+        assert_eq!(p.wikipedia.as_deref(), Some("de:Kaffeehaus"));
+        assert_eq!(p.cuisine.as_deref(), Some("coffee_shop"));
+        assert_eq!(p.wheelchair.as_deref(), Some("yes"));
+        assert_eq!(p.takeaway.as_deref(), Some("yes"));
+        assert_eq!(p.drive_through.as_deref(), Some("no"));
+        assert_eq!(p.outdoor_seating.as_deref(), Some("yes"));
+        assert_eq!(p.internet_access.as_deref(), Some("wlan"));
+        assert_eq!(p.air_conditioning.as_deref(), Some("yes"));
+        assert_eq!(p.smoking.as_deref(), Some("no"));
+        assert_eq!(p.capacity.as_deref(), Some("40"));
+        assert_eq!(p.stars.as_deref(), Some("3"));
+        assert_eq!(p.image.as_deref(), Some("https://img.example/a.jpg"));
+        assert_eq!(p.website_menu.as_deref(), Some("https://example.li/menu"));
+        assert_eq!(p.ref_.as_deref(), Some("LI-1234"));
+        assert_eq!(p.check_date.as_deref(), Some("2026-11-02"));
+        assert_eq!(p.level.as_deref(), Some("1"));
+        assert_eq!(p.addr_unit.as_deref(), Some("Suite 4"));
+        assert_eq!(p.dogs.as_deref(), Some("leashed"));
+        assert_eq!(p.reservation.as_deref(), Some("recommended"));
+        assert_eq!(p.atm.as_deref(), Some("no"));
+        assert_eq!(p.payment.len(), 2);
+        assert_eq!(p.payment.get("cash").map(String::as_str), Some("yes"));
+        assert_eq!(
+            p.payment.get("credit_cards").map(String::as_str),
+            Some("no")
+        );
+        assert_eq!(p.diet.get("vegan").map(String::as_str), Some("only"));
+        // The brand is searchable but not the name.
+        assert!(p.all_names().any(|n| n == "Starbucks"));
+        assert_eq!(p.name.as_deref(), Some("Coffee House"));
+    }
+
+    #[test]
+    fn a_place_without_detail_tags_has_none() {
+        let t = Tags::from_osm([("name", "Kiosk"), ("amenity", "kiosk")].into_iter());
+        let c = tags::classify(&t, tags::ElementKind::Node).unwrap();
+        let p = make_place(OsmType::Node, 2, &t, &c, LonLat::new(9.52, 47.14), None);
+        assert!(p.phone.is_none() && p.brand.is_none() && p.dogs.is_none());
+        assert!(p.payment.is_empty() && p.diet.is_empty());
+    }
+
     #[test]
     fn antimeridian_boxes() {
         // The United States: the Aleutians reach past 180 degrees.
