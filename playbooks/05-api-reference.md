@@ -688,6 +688,26 @@ No parameters. Returns a plain JSON object, not GeoJSON
 Note that `/status` reports **loaded** state, not on-disk state: a partition directory rewritten a
 second ago still shows its old numbers until the watcher reloads (≤ `watch_interval`, §13).
 
+**What this deployment actually loads, read 2026-12-21 13:2x MST** — not a schema illustration, the
+real answer, identical on `:2322` and `:2323`:
+
+| `partition` | `country_name` | `places` | what it is |
+|---|---|---|---|
+| `ca` | Canada | **40,548,834** | whole Canada, imported from `canada-latest.osm.pbf` |
+| `fr` | France | **4,307** | **incidental** — see below |
+| `us` | United States | **49,729,495** | whole USA, imported from `us-latest.osm.pbf` |
+
+`generation` at that read: **`1797874200.550951907`**, the same on both ports. Compare that field
+first whenever the two services are suspected of disagreeing about the data: equal `generation` and
+equal `places` per partition means one index, and any disagreement is then the service, not the data.
+
+**`fr` is not a mistake and is not to be cleaned up.** It is a 4,307-place sliver that came along with
+the Canada extract — its own `source` field reads `canada-latest.osm.pbf`, and its bbox
+`[-56.5155, 46.7300, -56.1017, 47.1431]` is Saint-Pierre-et-Miquelon, French territory inside the
+Canadian extract's bbox. It is genuinely in the index, so a `/contains` or `/reverse` at those
+coordinates answers from it. Do not expect `ca@alberta`, `us@washington` or `us@oregon`: those part
+extracts were abandoned on 2026-12-21 in favour of whole countries.
+
 ### 8.2 Worked example
 
 ```sh
@@ -1322,6 +1342,53 @@ Measured by upstream on a 105-country, 263 M-place data set with 32 concurrent c
 Typo search is the slow path: set client timeouts of 2 s or more for text queries, and expect
 `/contains` to take seconds on its first call per country.
 
+#### 11.10.1 This deployment, measured 2026-12-21
+
+The table above is upstream's, on a 263 M-place set with 32 concurrent clients. Ours, measured on
+donatello — 90.3 M places across three partitions, one client, no load.
+
+**Cold `/contains`, 2026-12-21 13:20:22 MST**, timed after `docker restart geors-geors-1` (the engine
+answered `ok` again 12.1 s later), two calls each on `:2322`:
+
+| Partition | cold | warm |
+|---|---|---|
+| `ca` | **90.090 ms** | 0.422 ms |
+| `us` | **374.040 ms** | 0.392 ms |
+| warm baseline, no restart | — | 0.383 ms (`ca`) / 0.290 ms (`us`) |
+
+**The caveat decides how to read those two numbers: this is container-cold, not disk-cold.** A
+restart drops the process; the partition files stay in the host's page cache, so 374 ms is the cost
+of re-opening a warm file, not of reading 39 GB off NVMe. A host that has just booted, or a data
+directory evicted from cache, will be slower than this table says — "expect `/contains` to take
+seconds on its first call per country" (above) is the disk-cold case, and stays the number to budget
+against. Nothing here measures disk-cold.
+
+**The sidecar imposes no per-route timeout, so a caller's is its own.** `grep -ri timeout sidecar/`
+returns **0 hits**, `grep -ri deadline sidecar/` returns **0 hits**, tower-http is built with only
+`trace` and `cors`, and the engine is linked in-process (`/v1` and the raw routes are library calls,
+§17.16) — there is no upstream hop to bound. The yardstick is therefore GR-75's **4000 ms floor for a
+single GET**, divided by each `/v1` route's median of ten calls, 2026-12-21:
+
+| `/v1` route | median | × the 4000 ms floor |
+|---|---|---|
+| `/v1/categories` | 0.42 ms | 9,456× |
+| `/v1/place/{osm_type}/{osm_id}` | 0.49 ms | 8,147× |
+| `/v1/regions` | 0.64 ms | 6,255× |
+| `/v1/reverse` | 0.72 ms | 5,575× |
+| `/v1/place/{…}/corridor` | 1.97 ms | 2,028× |
+| `/v1/nearest`, `kind=brand` | 3.05 ms | 1,310× |
+| `/v1/nearby` | 3.06 ms | 1,307× |
+| `/v1/search/within` | 6.05 ms | 661× |
+| `/v1/batch`, four items | 16.53 ms | 242× |
+| `/v1/geocode` `Main St Vancouver` | 16.87 ms | 237× |
+| `/v1/geocode` `12 Main St Vancouver` | **414.0 ms** | **9.7×** |
+
+**The tightest route is a house number, and the cost is the engine's, not the wrapper's:** the raw
+`:2322/search` for the same string takes ~0.44 s, so `/v1/geocode` adds nothing worth measuring to it
+— it is geors' text ranking against a full street address. Nothing measured on the surface is below
+**8×** the floor, so GR-75's 4 s single-GET timeout holds on every route here; the case it does not
+cover is the cold re-open above, which is a container-lifecycle cost rather than a query cost.
+
 ---
 
 ## 12. Limits and defaults
@@ -1677,10 +1744,32 @@ partition has been imported yet (§17.18).
 | Authentication | None. |
 | CORS | Permissive, as geors has it. |
 | Image | `geors-sidecar:local`, multi-stage: `rust:1-slim-bookworm` → `gcr.io/distroless/cc-debian12:nonroot` (`sidecar/Dockerfile`). No shell, no tzdata (the timezone database is compiled in). |
-| Data | `/data`, mounted **read-only**. The service never writes to it. |
+| Data | `/data`, mounted **read-only** (`:ro` — live since commit `4112988`, installed 13:17 MST 2026-12-21). The service never writes to it, and the container now cannot. |
 | Reload | Polls `/data/GENERATION` every 5 s and swaps in a new import without a restart (`src/state.rs`, `AppState::refresh`). |
 | Readiness | Before a partition is loaded, `/v1` answers **503** and `/status` answers `"status": "no_data"`. The process starts anyway and retries, so it does not crash-loop behind a running import. |
 | Metrics | `GET /metrics`, Prometheus text; the geors metric names plus `v1_*` endpoint labels (`src/metrics.rs`). |
+
+**Proving the `:ro`, and the proof that does not work.** The image is distroless and has **no
+shell**, so `docker compose exec sidecar sh -c '…'` fails with
+`OCI runtime exec failed: … exec: "sh": executable file not found in $PATH` — it proves nothing about
+the mount, and an agent that quotes it as evidence has measured the image, not the mount. The proof
+that works borrows a shell from another image and attaches **this container's** mounts:
+
+```sh
+docker run --rm --volumes-from geors-sidecar-1 --entrypoint sh rust:1-slim-bookworm -c \
+  'grep " /data " /proc/mounts; test -w /data && echo WRITABLE || echo READ-ONLY'
+```
+
+Observed on donatello 2026-12-21:
+
+```
+/dev/nvme0n1p2 /data ext4 ro,relatime 0 0
+READ-ONLY
+```
+
+`docker inspect geors-sidecar-1 --format '{{range .Mounts}}{{.Destination}} RW={{.RW}} {{end}}'`
+agrees — `/data RW=false`. Either is enough on its own; both together are what "the container cannot
+write to the data" means.
 
 ### 17.2 Conventions
 
@@ -2034,6 +2123,12 @@ grocery  = ["shop:supermarket", "shop:grocery", "shop:greengrocer", "shop:farm"]
 
 geors caps `limit` and has no `offset`, so a page cannot be "rows 20–40". Instead:
 
+**The parameter that carries the cursor is `page` — not `cursor`.** Pass the previous response's
+`next_cursor` back as `page=<next_cursor>`. Because unknown parameters are silently ignored (§17.2),
+a walk that passes `cursor=…` gets page 1 again every time: the same rows, the same `next_cursor`, no
+error — which reads exactly like a broken cursor *(measured 2026-12-21; a correct walk returns
+advancing distances, then an empty page with `next_cursor: null`)*.
+
 1. each request draws up to **500 candidates** from the engine (`GEORS_PAGE_WINDOW`), nearest
    first;
 2. the open-now and state filters are applied to those candidates;
@@ -2157,8 +2252,11 @@ answering `ok` on `:2322` and `:2323` with the same `generation`):
   hour, not a benchmark: nothing here says what a query costs at p95, or whether the ranking is any
   good. The handler tests prove the wiring on a synthetic partition, not the answer quality on real
   OSM data.
-- **Cold `/contains` timing.** The first call after a restart, with the page cache empty, has not
-  been timed; every reading above is a warm one.
+- **Cold `/contains` timing — measured 2026-12-21, container-cold only.** `ca` 90.090 ms and `us`
+  374.040 ms on the first call after `docker restart geors-geors-1`, against 0.42 / 0.39 ms warm
+  (§11.10.1). That is *container*-cold: the files stayed in the host page cache. **Disk-cold is still
+  unmeasured** — a booted host, or a data directory evicted from cache, will be slower than those
+  numbers.
 - **The interrupted update.** The claim that a run killed mid-import leaves the previous data
   serving (atomic partition replacement, `GENERATION` last) is read from the source and has not
   been tested by killing one.

@@ -134,6 +134,13 @@ run a smoke query; a failed verification is logged and reported, not silently ig
 
 Location on donatello: `~/geo/deploy/` (outside the git repo so deployments don't dirty the fork).
 
+> **Superseded 2026-12-21 (T5.4a):** the three files are now **tracked** in the repo at `deploy/` on
+> `feat/sidecar`, and `~/geo/deploy` holds installed copies of those blobs. The repo is the source of
+> truth; a change is a commit there and an install from it, and nobody edits `~/geo/deploy` by hand.
+> The drift check that keeps that honest, and the install procedure, are in
+> `04-operations-runbook.md`. The parenthetical above and "Open decisions" item 4 are the history of
+> the decision, not its current form.
+
 ```
 ~/geo/deploy/docker-compose.yml
 ~/geo/deploy/geors.toml          # data_dir, bind, api limits, cors, [updates]
@@ -181,6 +188,9 @@ Recommendation: **external**, not in-server.
 - Weekly cadence is compatible with diffs: Geofabrik keeps 100 daily diffs and geors falls back to
   a full download beyond 90, so a month of diffs still applies incrementally (≈ 30 files per source).
 - A run also refreshes the importance cache if `--importance` is configured.
+- **`update.sh` is the tracked `deploy/update.sh` installed from the commit** (2026-12-21, T5.4a): a
+  change to the weekly job is a commit in `deploy/` and an install from it, never an edit in
+  `~/geo/deploy` — `04-operations-runbook.md` carries the install and the drift check.
 
 ## Exposure
 
