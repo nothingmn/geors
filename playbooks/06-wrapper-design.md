@@ -59,8 +59,7 @@ Common place object returned by `/v1` routes:
   "capacity": null, "rooms": null, "stars": null, "image": null, "website_menu": null,
   "ref": null, "check_date": "2026-05-01", "level": null, "payment": null, "diet": null,
   "brand_wikipedia": null, "dogs": null, "reservation": null, "atm": null,
-  "cuisine": null, "wikidata": null, "wikipedia": null,
-  "status": "open_now is true|false|null (null = hours absent or unparseable)"
+  "cuisine": null, "wikidata": null, "wikipedia": null
 }
 ```
 
@@ -70,7 +69,7 @@ Routes (query params unless noted):
 |---|---|---|
 | `GET /v1/categories` | — | list of supported plain-language terms and the OSM tag filters each expands to |
 | `GET /v1/nearby` | `lat`, `lon`, `radius` (m, ≤5000), `category` (term or `osm_key:value`), `open_now` (bool, default false), `limit` (default 20, max 100), `page` cursor (opaque, from previous response) | `{results:[place...], next_cursor: string|null, total_returned: n}` sorted by `distance_m` asc |
-| `GET /v1/nearest` | `lat`, `lon`, `of` (text: brand or category term), `kind` (`brand|category|any`, default any), `count` (default 3, max 20), `max_radius` (m, default 20000), `open_now` | `{results:[place...], radius_used_m: n`} sorted by distance |
+| `GET /v1/nearest` | `lat`, `lon`, `of` (text: brand or category term), `kind` (`brand|category|any`, default any), `count` (default 3, max 20), `max_radius` (m, default 20000, **max 100000**), `open_now` | `{results:[place...], radius_used_m: n`} sorted by distance |
 | `GET /v1/geocode` | `q`, `country` (optional, alpha-2), `near_lat`, `near_lon`, `limit` (default 1, max 20) | `{results:[{formatted_address, housenumber, street, city, county, state, postcode, country, country_code, lat, lon, type, importance, score, osm_type, osm_id}]}` |
 | `GET /v1/reverse` | `lat`, `lon`, `radius` (m, default 1000) | `{address: {...structured...}, places:[place...]}` — best address plus nearby named places |
 | `GET /v1/place/{osm_type}/{osm_id}` | — | `{place: place}` (404 if unknown) |
@@ -85,6 +84,16 @@ only `true`. Timezone: country/state → IANA zone table maintained in the sidec
 America/Vancouver; CA → America/Los_Angeles; AB → America/Edmonton; WA/OR/CA US states as
 appropriate). Parser covers common OSM forms (days, ranges, `24/7`, `PH off`, comma lists); everything
 else is `null` and never treated as open or closed.
+
+**`open_now=true` spends candidates, and the spend is capped.** The route reads the nearest
+candidates and then filters them, so a head full of closed places would answer fewer than `count`.
+It deepens instead: the first fetch asks for `count.max(open_now_min_candidates)` — **50 by
+default** — clamped to the cap, each further fetch multiplies by **4**, and the rung stops at
+`min(open_now_max_candidates, page_window)` — **500 by default**, so the filter can never make a
+request read more than the window the route promised never to exceed. Past that cap the route
+returns a short page rather than a longer search. **These caps are the design** and ship with the
+deepening change; the image built on 2026-12-21 reads a fixed `count + 3` head, which is why a
+`count` larger than the open places in that head answers short today (§17.18 of the API reference).
 
 Category map: maintained in the sidecar (embedded file), term → list of `osm_key:value` filters;
 seeded with common retail/food/health terms (drug store/pharmacy → `amenity:pharmacy`;
@@ -119,10 +128,11 @@ raw `osm_key:value` so the map is a convenience, not a gate.
 The contract above is what was built, with these decisions where it was silent or ambiguous.
 Each is implemented, not proposed; the code is in `sidecar/crates/geors-sidecar/`.
 
-1. **No `status` field on the place object.** The example's
-   `"status": "open_now is true|false|null (...)"` is read as a description of `open_now`, not
-   as a second field: `open_now` alone carries the tri-state, and a client that expected a
-   string there gets nothing rather than a redundant copy. `src/place.rs`.
+1. **No `status` field on the place object.** `open_now` alone carries the tri-state, and a
+   client that expected a string there gets nothing rather than a redundant copy. The contract
+   example used to carry a `"status": "open_now is true|false|null (...)"` description line; it
+   was deleted on 2026-12-21 because a wrapper's builder read it as a field to implement, which
+   is a defect the .NET client actually shipped. `src/place.rs`.
 2. **503 has a real cause: no data loaded.** A request that arrives before the first partition
    is opened answers `503 {"error":{"code":"busy"}}` naming the import command, and `/status`
    answers `"status": "no_data"`. The process starts without data and retries every 5 s
@@ -135,7 +145,9 @@ Each is implemented, not proposed; the code is in `sidecar/crates/geors-sidecar/
    (`GEORS_PAGE_WINDOW`) and returns the part after the cursor; a result set larger than the
    window pages to 500 and stops with `next_cursor: null`. The engine has no `offset`, and a
    second `search` call cannot be told where to resume. Raise the window to page deeper.
-   `src/cursor.rs`.
+   An empty page that carries no `next_cursor` is not proof that nothing else matched: if the
+   filter emptied a full window, the walk was truncated at the window and the answer is short.
+   Read it as "there may be more", never as "there is nothing more". `src/cursor.rs`.
 5. **`/v1/search/within`'s `state` filter is a post-filter** over those 500 candidates, not a
    pre-constraint from the region's bbox. The bbox route was rejected: it needs a second
    lookup for the region's own extent, and it would silently drop results when the region's
