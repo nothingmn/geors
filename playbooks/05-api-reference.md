@@ -1,0 +1,1648 @@
+# 05 — HTTP API reference, for a program calling it
+
+The contract of the geors HTTP service at `http://10.0.0.242:2322`, written for an agent or
+service that calls it programmatically: every route, every parameter, every response property,
+the rules behind them, the failure modes, and the recipes that work.
+
+Read in this order: §0 for the facts needed to build a URL, §1 for what is common to all
+endpoints, §2 for the route itself, §10–§12 for what comes back and what the numbers mean.
+
+**Provenance.** Everything here was read from the checkout at `/home/robchartier/geo/geors` on
+10.0.0.242 (branch `feat/place-details`, commit `ea92c28`), cited as `file:line`. The fork's new
+place-detail properties (§10.2) are **implemented at that commit** — in the model, the stored
+document, the importer and the GeoJSON builder — so the field list, source keys and JSON types
+below are read from the code, not taken from the locked list in
+`playbooks/02-requirements-map.md:96-109`. The on-disk format version is **9**, the image
+`geors:local` on 10.0.0.242 was built from this checkout (built 2026-12-21 09:34 MST, 71 s after
+the commit) and **partitions must be (re)imported by this build**: a partition written by an older
+one is refused at load, not read with the new fields missing (§10.2).
+
+One caveat, marked where it appears:
+
+- Worked responses are **composed from the code that builds them**
+  (`crates/geors/src/geojson.rs:59-148`), not captured from a live instance: the container is not
+  running when this was written (`curl http://127.0.0.1:2322/status` on 10.0.0.242 → `connection
+  refused`, 2026-12-21 09:35 MST). Property sets, omission rules and number rounding are exact;
+  the concrete values are illustrative.
+
+---
+
+## 0. Operational facts
+
+| Fact | Value |
+|---|---|
+| Host | **10.0.0.242** (donatello) |
+| Port | **2322** |
+| Base URL | **`http://10.0.0.242:2322`** |
+| Transport | Plain HTTP/1.1 (axum + hyper). No TLS, no HTTP/2 upgrade, no compression layer. |
+| Exposure | LAN only. The container publishes `0.0.0.0:2322:2322` on 10.0.0.242 (`/home/robchartier/geo/deploy/docker-compose.yml`); nothing about it is reachable from outside that network. |
+| Authentication | **None.** No key, token, header or query parameter is read. |
+| Rate limiting | None. |
+| CORS | Permissive when `[api] cors = true` — the deployed config sets it true (`/home/robchartier/geo/deploy/geors.toml`), so any origin, method and request header is allowed (`crates/geors-api/src/lib.rs:70-74`). |
+| Data coverage | Partitions `ca` and `us` — **whole countries**, one partition per country, imported from `geofabrik:north-america/canada` and `geofabrik:north-america/us` (`playbooks/03-deployment-design.md:75-79`). No sub-national partitions (`ca@alberta`, `us@washington`) in this deployment. |
+| Data directory | `/home/robchartier/geo/data` on 10.0.0.242, mounted at `/data` in the container. |
+| Deploy directory | `/home/robchartier/geo/deploy` on 10.0.0.242 (compose file, config, `update.sh`, logs). |
+| Build | Image `geors:local`, built from `/home/robchartier/geo/geors` at commit `ea92c28`; reported version `0.1.0` (`crates/geors-api/Cargo.toml:3`, surfaced as `/status.version`). |
+| On-disk format | **9** (`crates/geors-core/src/storage.rs:31`). A partition written by an earlier build is refused at load, so the data directory must be imported by this build (§10.2). |
+| Metrics | `GET /metrics`, Prometheus text exposition format 0.0.4. |
+| Health probe | There is no `/health`. Use `GET /status` (§8). |
+
+A second host, 10.0.0.177 (robs-garage-floater), is not part of this service.
+
+---
+
+## 1. Transport and conventions
+
+### 1.1 Methods and routes
+
+Every route is registered with `get` only (`crates/geors-api/src/lib.rs:56-75`):
+
+| Method | Path | Purpose | Success body |
+|---|---|---|---|
+| GET | `/search` | forward geocode, filtered/spatial search | GeoJSON `FeatureCollection` |
+| GET | `/api` | **alias of `/search`**, Photon-compatible | GeoJSON `FeatureCollection` |
+| GET | `/reverse` | what is at a point | GeoJSON `FeatureCollection` |
+| GET | `/nearest` | exact k nearest places, no text query | GeoJSON `FeatureCollection` |
+| GET | `/lookup` | places by OSM id / Nominatim `place_id` | GeoJSON `FeatureCollection` |
+| GET | `/contains` | administrative areas containing a point | GeoJSON `FeatureCollection` |
+| GET | `/status` | partitions, generation, source state | JSON object (not GeoJSON) |
+| GET | `/metrics` | Prometheus text | `text/plain; version=0.0.4; charset=utf-8` |
+
+Paths are matched exactly: no trailing slash, no case folding. Any other method on a known path
+is answered 405, any unknown path 404, neither with a JSON body (axum defaults; the bodies were
+not observed on this instance — `(unverified)`).
+
+`/search` and `/api` are the same handler and share one metrics bucket called `search`
+(`crates/geors-api/src/metrics.rs:41`).
+
+### 1.2 Content types
+
+- GeoJSON routes: `Content-Type: application/json` (axum's `Json` responder).
+- `/status`: `application/json`.
+- `/metrics`: `text/plain; version=0.0.4; charset=utf-8` (`crates/geors-api/src/lib.rs:88-96`).
+
+### 1.3 Query-string rules
+
+- Parameters are `application/x-www-form-urlencoded`, matched case-sensitively, repeated values not
+  supported except for `osm_tag` (§11.2).
+- **Unknown parameters are silently ignored.** The parameter structs are plain
+  `serde::Deserialize` without `deny_unknown_fields` (`crates/geors-api/src/params.rs:13-57`), so
+  `?latitude=49.2` or `?qu=coffee` produce a normal response as if the parameter were absent. A
+  misspelled parameter is the most likely way to get an unexpected result; check the parameter
+  name against §3–§7 before debugging the query.
+- A value of the wrong type (`limit=abc`, `lat=49,2`) makes the whole query fail with **400** and
+  a body like `{"error": "Failed to deserialize query string: ..."}` — the message is axum's
+  rejection text, forwarded verbatim (`crates/geors-api/src/error.rs:29-33`); the exact wording
+  was not observed `(unverified)`.
+- Booleans are `true` / `false`.
+- Coordinates: `lat` in `[-90, 90]`, `lon` in `[-180, 180]`; out of range is a 400, not a clamp
+  (`crates/geors/src/request.rs:331-340`).
+- `lat` and `lon` must be given **together**; one without the other is a 400
+  (`crates/geors-api/src/params.rs:86-94`).
+- Empty or whitespace-only values are treated as absent for `q`, `layers`, `country`, `osm_ids`
+  (`crates/geors-api/src/params.rs:121-127,152`).
+
+### 1.4 Error body
+
+Every error, on every route, is:
+
+```json
+{"error": "message text"}
+```
+
+with status **400** for bad input and **500** for internal failures
+(`crates/geors-api/src/error.rs:49-52`). There is no error code field, no `type`, no request id.
+The two classes are mapped in `crates/geors-api/src/error.rs:35-46`: a `CountryNotLoaded` (a
+request naming a country with no partition) is a **400**, an index failure is a **500** whose text
+is prefixed `internal error: `.
+
+Practical rule: a 400 means "the request was wrong, fix the query". A 500 means "the loaded data
+could not answer" — retry once, then report it; it is not fixed by changing parameters.
+
+### 1.5 GeoJSON envelope
+
+`{"type":"FeatureCollection","features":[...]}` — no `bbox`, no `crs`, no `count`, no metadata of
+any kind (`crates/geors/src/geojson.rs:107-112`). A query that matches nothing returns
+`{"type":"FeatureCollection","features":[]}` with status **200**. There is no way to distinguish
+"no matches" from "wrong filter" except by loosening the filter.
+
+Property keys are serialised in alphabetical order, because `serde_json`'s default map is ordered
+by key. Do not depend on it; parse by name.
+
+Coordinates are `[lon, lat]` (GeoJSON order), rounded to 7 decimals — about 1 cm
+(`crates/geors/src/geojson.rs:36-38`).
+
+---
+
+## 2. Route summary — which endpoint for which question
+
+| Question | Route | Ordering |
+|---|---|---|
+| Free-text / address → places | `/search?q=…` | relevance score, descending |
+| Free-text, biased to where the caller is | `/search?q=…&lat&lon` | relevance × proximity, descending |
+| Everything inside a box or radius, no text | `/search?lat&lon&radius=…` or `?bbox=…` | distance ascending (with `lat`/`lon`), importance descending (bbox only) |
+| What is at this coordinate (address-like) | `/reverse?lat&lon` | distance ascending |
+| The k nearest places of a category, exactly | `/nearest?lat&lon&layers=poi&osm_tag=…` | distance ascending |
+| Fetch specific objects by id | `/lookup?osm_ids=…` | request order |
+| Which city/county/state/country contains this point | `/contains?lat&lon` | most specific first |
+| Is the service up, and which data is loaded | `/status` | — |
+| Numbers for monitoring | `/metrics` | — |
+
+`/nearest` has **no text search**. A chain name ("the nearest Starbucks") is answered
+approximately by `/search?q=starbucks&lat&lon&radius=…`; see §11.9.
+
+---
+
+## 3. `GET /search` (alias `GET /api`)
+
+The only endpoint with a text query. Also the only one that works with no text at all.
+
+### 3.1 Parameters
+
+| Param | Type | Required | Default | Validation | Notes |
+|---|---|---|---|---|---|
+| `q` | string | no — but one of `q`, `lat`+`lon`, `bbox` must be present | — | whitespace-only counts as absent | free text; `autocomplete` applies to the last word |
+| `lat` | float | with `lon` | — | `[-90, 90]` | focus point: biases ranking and is the centre for `radius` |
+| `lon` | float | with `lat` | — | `[-180, 180]` | |
+| `radius` | float (m) | no | — | `> 0`, finite, `<= 500000`; **requires `lat`+`lon`** | hard filter: places within this distance of the focus |
+| `bbox` | string | no | — | exactly 4 numbers `min_lon,min_lat,max_lon,max_lat`; each in range; `min <= max` | hard filter |
+| `country` | csv | no | all loaded | ISO 3166-1 alpha-2, any case, 2 letters | e.g. `ca`, `ca,us` |
+| `layers` | csv | no | all nine | one of `house, poi, street, locality, district, city, county, state, country` (aliases in §11.1) | e.g. `poi,street` |
+| `osm_tag` | repeatable csv | no | no filter | `key`, `key:value`, `:value`, optional leading `!` | grammar in §11.2 |
+| `limit` | int | no | `10` (`default_limit`) | `1..=50` (`max_limit`) | |
+| `lang` | string | no | none | free; unmatched falls back | name language, e.g. `en`, `fr` |
+| `autocomplete` | bool | no | `true` | | last word treated as a prefix unless `q` ends with a space |
+| `geometry` | string | no | `point` | `point` or `full` | `full` returns lines/polygons and moves the centre to a `center` property |
+
+### 3.2 How the parameters interact
+
+- `q` present → text search. `lat`/`lon` then only bias ranking and act as the `radius` centre
+  (`crates/geors-api/src/params.rs:153-165`).
+- `q` absent, `lat`+`lon` present → places around the point, **nearest first**, delegating to the
+  exact k-NN path with no distance cap unless `radius` is given
+  (`crates/geors-index/src/engine.rs:376-390`).
+- `q` absent, only `bbox` → places intersecting the box, **most important first**
+  (`engine.rs:599-637`).
+- `q` absent and no `lat`/`lon`/`bbox` → **400** `provide a query 'q', a location ('lat'/'lon'),
+  or a 'bbox'` (`crates/geors-api/src/params.rs:157-161`).
+- `bbox` and `radius` together are **intersected**, not unioned: only places inside both pass
+  (`engine.rs:363-372`).
+- `q` of only punctuation (e.g. `q=(` while typing) has no tokens; with no spatial filter the
+  answer is a **200 with an empty collection**, not an error (`engine.rs:370-378`).
+- `osm_tag` is applied to the loaded documents, not inside the text index, so a text query with a
+  tag filter scores a wider candidate set first (`limit*50`, clamped to `200..=2000`, versus
+  `limit*5` clamped to `20..=200` without tags — `engine.rs:394-400`) and then drops non-matching
+  hits (`engine.rs:542`). A rare category combined with a common word can therefore return **fewer
+  than `limit`** results even though more exist further down the ranking. For an exhaustive
+  category query use the no-text form or `/nearest`.
+
+### 3.3 Errors
+
+| Condition | Status | `error` text |
+|---|---|---|
+| No `q`, no point, no bbox | 400 | `provide a query 'q', a location ('lat'/'lon'), or a 'bbox'` |
+| `lat` without `lon` (or reverse) | 400 | `'lat' and 'lon' must be given together` |
+| Coordinates out of range | 400 | `coordinates out of range: lat=… must be in [-90, 90], lon=… in [-180, 180]` |
+| `radius` without a point | 400 | `'radius' requires 'lat' and 'lon'` |
+| `radius <= 0` or not finite | 400 | `a radius must be a positive number of metres` |
+| `radius > 500000` | 400 | `'radius' must be at most 500000 metres` |
+| `limit=0` | 400 | `'limit' must be at least 1` |
+| `limit > 50` | 400 | `'limit' must be at most 50` |
+| Unknown layer | 400 | `unknown layer 'planet' (expected one of: house, poi, street, locality, district, city, county, state, country)` |
+| Bad country code | 400 | `invalid country code 'DEU' (expected ISO 3166-1 alpha-2, e.g. DE)` |
+| Country not loaded | 400 | `country 'fr' is not loaded (loaded: ca, us)` |
+| Bad `bbox` | 400 | `bbox '…' must be four numbers: min_lon,min_lat,max_lon,max_lat` (also `must have exactly four values`, `has coordinates out of range`, `has min greater than max`) |
+| Bad `geometry` | 400 | `invalid geometry 'foo' (expected 'point' or 'full')` |
+| Bad `osm_tag` | 400 | `invalid osm_tag '…' (expected key, key:value or :value, optionally with a leading '!')` |
+
+Sources: `crates/geors-api/src/params.rs:59-119,144-181`, `crates/geors/src/request.rs:331-370`,
+`crates/geors-index/src/engine.rs:316-340`, `crates/geors-core/src/geom.rs:184-205`.
+
+### 3.4 Worked example — forward geocode
+
+```sh
+curl 'http://10.0.0.242:2322/search?q=510+west+georgia+st+vancouver&limit=2&lang=en'
+```
+
+```json
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "geometry": { "type": "Point", "coordinates": [-123.1180421, 49.2827912] },
+      "properties": {
+        "city": "Vancouver",
+        "country": "Canada",
+        "countrycode": "CA",
+        "county": "Metro Vancouver Regional District",
+        "extent": [-123.1181042, 49.2827501, -123.1179801, 49.2828324],
+        "housenumber": "510",
+        "importance": 0.1,
+        "name": "510 West Georgia Street",
+        "osm_id": 42971434,
+        "osm_key": "addr",
+        "osm_type": "N",
+        "osm_value": "housenumber",
+        "postcode": "V6B 1Z6",
+        "score": 41.7328,
+        "state": "British Columbia",
+        "street": "West Georgia Street",
+        "type": "house"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": { "type": "Point", "coordinates": [-123.1183412, 49.2826104] },
+      "properties": {
+        "city": "Vancouver",
+        "country": "Canada",
+        "countrycode": "CA",
+        "county": "Metro Vancouver Regional District",
+        "extent": [-123.1290011, 49.2778103, -123.1084203, 49.2871902],
+        "importance": 0.25,
+        "name": "West Georgia Street",
+        "osm_id": 118665511,
+        "osm_key": "highway",
+        "osm_type": "W",
+        "osm_value": "primary",
+        "postcode": "V6B",
+        "score": 12.9417,
+        "state": "British Columbia",
+        "type": "street"
+      }
+    }
+  ]
+}
+```
+
+Note what is **absent**: no `distance` (no location was given), no `district`, no `countrycode`
+fallback needed, no `center` (that appears only with `geometry=full`). `score` is BM25-derived and
+comparable only within one response; `importance` is the place's static prior (§11.4).
+
+Concrete `osm_id`/`osm_key`/`osm_value` values in the examples are illustrative — they are
+whatever the source OSM object carries.
+
+---
+
+## 4. `GET /reverse` — what is at this point
+
+| Param | Type | Required | Default | Validation | Notes |
+|---|---|---|---|---|---|
+| `lat` | float | **yes** | — | `[-90, 90]` | |
+| `lon` | float | **yes** | — | `[-180, 180]` | |
+| `radius` | float (m) | no | **1000** (`reverse_radius_m`) | `> 0`, `<= 500000` | search radius around the point |
+| `limit` | int | no | **1** | `1..=50` | |
+| `layers` | csv | no | **`house,poi,street,locality`** | as `/search` | an explicitly empty value falls back to the default set, not "all layers" (`crates/geors/src/request.rs:186-193`) |
+| `country` | csv | no | all loaded | as `/search` | |
+| `osm_tag` | repeatable csv | no | no filter | as `/search` | |
+| `lang` | string | no | none | | |
+| `geometry` | string | no | `point` | | |
+
+Behaviour: exact best-first k-NN (`crates/geors-index/src/engine.rs:701-803`), results in
+**ascending distance**. Distance to a street or river is measured to its **line geometry**, not to
+its centre; everything else is measured to its centre point, polygons included
+(`crates/geors-index/src/partition.rs:324-334`). `lat`/`lon` are required; a
+missing one is `'lat' and 'lon' are required` with 400 (`params.rs:96-98,192`).
+
+`q`, `bbox` and `autocomplete` are not parameters of this route and are **silently ignored** if
+sent.
+
+### 4.1 Worked example
+
+```sh
+curl 'http://10.0.0.242:2322/reverse?lat=49.2827&lon=-123.1207&radius=100'
+```
+
+```json
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "geometry": { "type": "Point", "coordinates": [-123.1206812, 49.2826911] },
+      "properties": {
+        "city": "Vancouver",
+        "country": "Canada",
+        "countrycode": "CA",
+        "county": "Metro Vancouver Regional District",
+        "distance": 12.4,
+        "housenumber": "700",
+        "importance": 0.1,
+        "name": "700 West Georgia Street",
+        "osm_id": 5512390112,
+        "osm_key": "addr",
+        "osm_type": "N",
+        "osm_value": "housenumber",
+        "postcode": "V7Y 1A1",
+        "score": 0.99999,
+        "state": "British Columbia",
+        "street": "West Georgia Street",
+        "type": "house"
+      }
+    }
+  ]
+}
+```
+
+`distance` is metres, rounded to one decimal (`crates/geors/src/geojson.rs:86`). `score` on this
+route is the proximity factor of the distance, in `[1-location_bias, 1]`
+(`engine.rs:791-796`, `crates/geors-rank/src/lib.rs:52-57`) — it is **not** comparable with a
+`/search` score.
+
+---
+
+## 5. `GET /nearest` — exact k nearest, no text
+
+| Param | Type | Required | Default | Validation | Notes |
+|---|---|---|---|---|---|
+| `lat` | float | **yes** | — | `[-90, 90]` | |
+| `lon` | float | **yes** | — | `[-180, 180]` | |
+| `limit` | int | no | **5** | `1..=50` | |
+| `radius` | float (m) | no | **none** (any distance) | `> 0`, `<= 500000` | optional upper cap |
+| `layers` | csv | no | **all layers** | as `/search` | unlike `/reverse`, no default subset |
+| `country` | csv | no | all loaded | | |
+| `osm_tag` | repeatable csv | no | no filter | applied **during** the k-NN walk, so the k returned are the k nearest of that category (`engine.rs:737,772`) | |
+| `lang` | string | no | none | | |
+| `geometry` | string | no | `point` | | |
+
+There is **no `q`**. This endpoint cannot search by name or brand. Ordering is exact distance,
+ascending; `distance` is always present.
+
+### 5.1 Worked example — three cafés nearest a point
+
+```sh
+curl 'http://10.0.0.242:2322/nearest?lat=49.2827&lon=-123.1207&layers=poi&osm_tag=amenity:cafe&limit=3'
+```
+
+```json
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "geometry": { "type": "Point", "coordinates": [-123.1209111, 49.2828402] },
+      "properties": {
+        "city": "Vancouver",
+        "country": "Canada",
+        "countrycode": "CA",
+        "county": "Metro Vancouver Regional District",
+        "distance": 18.7,
+        "importance": 0.2,
+        "name": "Caffè Artigiano",
+        "osm_id": 1877362233,
+        "osm_key": "amenity",
+        "osm_type": "N",
+        "osm_value": "cafe",
+        "postcode": "V7Y 1K8",
+        "score": 0.99907,
+        "state": "British Columbia",
+        "street": "West Georgia Street",
+        "type": "poi"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": { "type": "Point", "coordinates": [-123.1192004, 49.2831501] },
+      "properties": {
+        "city": "Vancouver",
+        "country": "Canada",
+        "countrycode": "CA",
+        "county": "Metro Vancouver Regional District",
+        "distance": 42.1,
+        "importance": 0.2,
+        "name": "Trees Organic Coffee",
+        "osm_id": 4412901882,
+        "osm_key": "amenity",
+        "osm_type": "N",
+        "osm_value": "cafe",
+        "postcode": "V7Y 1G5",
+        "score": 0.98739,
+        "state": "British Columbia",
+        "street": "Granville Street",
+        "type": "poi"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": { "type": "Point", "coordinates": [-123.1223301, 49.2819903] },
+      "properties": {
+        "city": "Vancouver",
+        "country": "Canada",
+        "countrycode": "CA",
+        "county": "Metro Vancouver Regional District",
+        "distance": 96.8,
+        "importance": 0.2,
+        "name": "Blenz Coffee",
+        "osm_id": 9204177001,
+        "osm_key": "amenity",
+        "osm_type": "N",
+        "osm_value": "cafe",
+        "postcode": "V6Z 1S4",
+        "score": 0.97116,
+        "state": "British Columbia",
+        "street": "Robson Street",
+        "type": "poi"
+      }
+    }
+  ]
+}
+```
+
+---
+
+## 6. `GET /lookup` — by OSM id
+
+| Param | Type | Required | Default | Validation | Notes |
+|---|---|---|---|---|---|
+| `osm_ids` | csv | **yes** | — | each `N<digits>`, `W<digits>`, `R<digits>` (case-insensitive) or `P<digits>` (Nominatim `place_id`); at most **50** ids | `N`=node, `W`=way, `R`=relation, `P`=Nominatim place_id |
+| `country` | csv | no | all loaded | | narrows which partitions are searched |
+| `lang` | string | no | none | | |
+| `geometry` | string | no | `point` | | |
+
+Results come back **in request order**; unknown ids are silently **skipped** — the response can
+be shorter than the request, and the caller must match features by `osm_type`/`osm_id`, not by
+position (`engine.rs:805-871,875-897`). A merged street (segments with one name in one city joined
+into one place, `docs/architecture.md:98-103`) is found by the id of **any** of its ways
+(`engine.rs:861-863`). `P<id>` works only for data imported from a Nominatim/Photon dump.
+
+There is no `q`, `lat`, `lon`, `radius`, `bbox`, `layers`, `limit` or `osm_tag` on this route; all
+are ignored if sent.
+
+### 6.1 Worked example
+
+```sh
+curl 'http://10.0.0.242:2322/lookup?osm_ids=N42971434,W118665511,N1'
+```
+
+```json
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "geometry": { "type": "Point", "coordinates": [-123.1180421, 49.2827912] },
+      "properties": {
+        "city": "Vancouver",
+        "country": "Canada",
+        "countrycode": "CA",
+        "county": "Metro Vancouver Regional District",
+        "housenumber": "510",
+        "importance": 0.1,
+        "name": "510 West Georgia Street",
+        "osm_id": 42971434,
+        "osm_key": "addr",
+        "osm_type": "N",
+        "osm_value": "housenumber",
+        "postcode": "V6B 1Z6",
+        "score": 1.0,
+        "state": "British Columbia",
+        "street": "West Georgia Street",
+        "type": "house"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": { "type": "Point", "coordinates": [-123.1183412, 49.2826104] },
+      "properties": {
+        "city": "Vancouver",
+        "country": "Canada",
+        "countrycode": "CA",
+        "county": "Metro Vancouver Regional District",
+        "extent": [-123.1290011, 49.2778103, -123.1084203, 49.2871902],
+        "importance": 0.25,
+        "name": "West Georgia Street",
+        "osm_id": 118665511,
+        "osm_key": "highway",
+        "osm_type": "W",
+        "osm_value": "primary",
+        "postcode": "V6B",
+        "score": 1.0,
+        "state": "British Columbia",
+        "type": "street"
+      }
+    }
+  ]
+}
+```
+
+Two features for three ids: `N1` does not exist in the loaded data and was skipped. `score` is a
+constant `1.0` on this route (`engine.rs:832,854`) and `distance` is never present.
+On this route `countrycode` fell back to the partition code only if the place had no country of
+its own (`engine.rs:150-182`).
+
+---
+
+## 7. `GET /contains` — administrative areas containing a point
+
+| Param | Type | Required | Default | Validation | Notes |
+|---|---|---|---|---|---|
+| `lat` | float | **yes** | — | `[-90, 90]` | |
+| `lon` | float | **yes** | — | `[-180, 180]` | |
+| `layers` | csv | no | all area layers | only **area** layers: `locality, district, city, county, state, country` | `house`, `poi`, `street` are rejected |
+| `country` | csv | no | all loaded | | |
+| `lang` | string | no | none | | |
+| `geometry` | string | no | `point` | | |
+
+Result order is **most specific first**: lowest layer first (`locality` < `district` < `city` <
+`county` < `state` < `country`, the enum order in `crates/geors-core/src/layer.rs:11-21`), and
+within one layer the smallest area first (`engine.rs:696`). Typical answer for a downtown point:
+city, county, state, country — locality and district only where the extract has them.
+
+Containment uses the **stored simplified outlines** (~1 m tolerance for small areas, tens of
+metres for countries), so a point right on a border can land on either side
+(`docs/api.md:117-118`). `distance` is `0.0` on every feature of this route (`engine.rs:689`),
+`score` is `0.0`.
+
+Cost: the first `/contains` request for a country builds an in-memory index of that country's
+area polygons — seconds for the first call (under 2 s for Germany per `docs/api.md:119-120`),
+about a millisecond afterwards. It is built once per partition per process
+(`crates/geors-index/src/partition.rs:336-386`).
+
+### 7.1 Worked example
+
+```sh
+curl 'http://10.0.0.242:2322/contains?lat=49.2827&lon=-123.1207&lang=en'
+```
+
+```json
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "geometry": { "type": "Point", "coordinates": [-123.113952, 49.2608724] },
+      "properties": {
+        "city": "Vancouver",
+        "country": "Canada",
+        "countrycode": "CA",
+        "distance": 0.0,
+        "importance": 0.55,
+        "name": "Vancouver",
+        "osm_id": 1852574,
+        "osm_key": "place",
+        "osm_type": "R",
+        "osm_value": "city",
+        "score": 0.0,
+        "state": "British Columbia",
+        "type": "city"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": { "type": "Point", "coordinates": [-122.9331, 49.2452] },
+      "properties": {
+        "country": "Canada",
+        "countrycode": "CA",
+        "distance": 0.0,
+        "importance": 0.6,
+        "name": "Metro Vancouver Regional District",
+        "osm_id": 1135139,
+        "osm_key": "boundary",
+        "osm_type": "R",
+        "osm_value": "administrative",
+        "score": 0.0,
+        "state": "British Columbia",
+        "type": "county"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": { "type": "Point", "coordinates": [-124.7483, 52.9886] },
+      "properties": {
+        "country": "Canada",
+        "countrycode": "CA",
+        "distance": 0.0,
+        "importance": 0.8,
+        "name": "British Columbia",
+        "osm_id": 390867,
+        "osm_key": "boundary",
+        "osm_type": "R",
+        "osm_value": "administrative",
+        "score": 0.0,
+        "type": "state"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": { "type": "Point", "coordinates": [-110.0, 58.0] },
+      "properties": {
+        "countrycode": "CA",
+        "distance": 0.0,
+        "importance": 1.0,
+        "name": "Canada",
+        "osm_id": 1362146,
+        "osm_key": "place",
+        "osm_type": "R",
+        "osm_value": "country",
+        "score": 0.0,
+        "type": "country"
+      }
+    }
+  ]
+}
+```
+
+The geometries above are the areas' **centres** (`geometry=point` default). Add
+`geometry=full` to get each boundary as a Polygon/MultiPolygon with the centre moved to a
+`center` property — the usual choice when the caller wants to draw the result.
+
+---
+
+## 8. `GET /status` — what is loaded
+
+No parameters. Returns a plain JSON object, not GeoJSON
+(`crates/geors-api/src/lib.rs:175-235`).
+
+### 8.1 Schema, field by field
+
+| Field | Type | Meaning |
+|---|---|---|
+| `status` | string | Always `"ok"`. Present so a probe can check one field; it does not reflect data state. |
+| `version` | string | Build version, e.g. `"0.1.0"` — the crate version compiled into the binary (`lib.rs:229`). |
+| `generation` | string or absent | The exact contents of `<data>/GENERATION` at the moment the data was **loaded** (`lib.rs:193-194`). Absent if the file did not exist. Format is `"<unix_seconds>.<nanoseconds>"` (`crates/geors-core/src/storage.rs:61-70`). This is the reload marker — see §13. |
+| `loaded_unix` | integer | Unix seconds when this process opened the current data (`lib.rs:231`, `crates/geors/src/geocoder.rs:66-75`). Changes on every reload. |
+| `partitions` | array | One object per loaded partition, sorted by directory name (`crates/geors-index/src/engine.rs:1011-1028`). Empty array if nothing is loaded — but the process does not start with no partitions at all; `Engine::open` fails with `no partitions found in '…'` (`engine.rs:249-256`). |
+| `partitions[].partition` | string | Directory name: the country code (`ca`, `us`), or `<cc>@<source>` for a further part of a country split between sources (`lib.rs:177-181`, `storage.rs:126-134`). |
+| `partitions[].country_code` | string | Lowercase ISO code of the partition (`ca`). |
+| `partitions[].country_name` | string or absent | Readable country name from the partition metadata, when the import recorded one (`storage.rs:107-108`). |
+| `partitions[].places` | integer | Number of places in the partition. |
+| `partitions[].layers` | object | Places per layer, e.g. `{"city": 412, "house": 812340, …}`. Keys are the nine layer names; layers with no places may be absent. Sorted by key. |
+| `partitions[].bbox` | array of 4 floats | `[min_lon, min_lat, max_lon, max_lat]` — GeoJSON bbox order, **not** Photon's (`lib.rs:213-218`). |
+| `partitions[].source` | string | The file the partition was imported from (a path or URL). Changes when a diff update rewrites the base file. |
+| `partitions[].created_unix` | integer | Unix seconds of the import that wrote this partition. |
+| `sources` | array or absent | The `sources` array of `<data>/sources.json` verbatim (`lib.rs:223-226`). **Omitted entirely** when the file is missing or unreadable. One object per tracked source. |
+| `sources[].name` | string | Source name, as used by `geors update --sources`. |
+| `sources[].location` | string | URL or absolute path of the extract. |
+| `sources[].format` | string | `"pbf"` or `"dump"` (`crates/geors-update/src/source.rs:16-23`). |
+| `sources[].countries` / `all_countries` / `default_country` | array / bool / string | Import flags stored with the source; only those that were set are serialised. |
+| `sources[].diffs` | bool | Whether replication diffs are applied to a kept base PBF. |
+| `sources[].importance` | string or absent | Path of the Wikipedia importance file used for this source. |
+| `sources[].state.version` | object or absent | Version last imported: `sequence`, `timestamp`, `md5`, `etag`, `last_modified`, `size`, `mtime` — only the fields the source publishes. |
+| `sources[].state.partitions` | array of strings | Partition directories this source wrote. |
+| `sources[].state.imported_at` / `checked_at` | integer or absent | Unix seconds of the last import / last upstream check. |
+| `sources[].state.last_error` | string or absent | **The field to watch**: the last update error, cleared on the next success (`source.rs:99-115`, `crates/geors-update/src/lib.rs:383`). |
+| `sources[].state.base` | string or absent | Local PBF that diffs are applied to. |
+| `sources[].state.replication` | object or absent | `{base_url, sequence, timestamp}` of the base file's replication state. |
+
+Note that `/status` reports **loaded** state, not on-disk state: a partition directory rewritten a
+second ago still shows its old numbers until the watcher reloads (≤ `watch_interval`, §13).
+
+### 8.2 Worked example
+
+```sh
+curl -s 'http://10.0.0.242:2322/status'
+```
+
+```json
+{
+  "status": "ok",
+  "version": "0.1.0",
+  "generation": "1797891247.418332091",
+  "loaded_unix": 1797891302,
+  "partitions": [
+    {
+      "partition": "ca",
+      "country_code": "ca",
+      "country_name": "Canada",
+      "places": 12874311,
+      "layers": {
+        "city": 5210,
+        "county": 293,
+        "district": 1184,
+        "house": 8140223,
+        "locality": 41120,
+        "poi": 4210884,
+        "state": 13,
+        "street": 471204,
+        "country": 1
+      },
+      "bbox": [-141.0027, 41.6751, -52.6194, 83.1139],
+      "source": "/data/.base/geofabrik:north-america-canada.osm.pbf",
+      "created_unix": 1797891180
+    },
+    {
+      "partition": "us",
+      "country_code": "us",
+      "country_name": "United States",
+      "places": 31200417,
+      "layers": {
+        "city": 29443,
+        "county": 3143,
+        "district": 218,
+        "house": 18490221,
+        "locality": 61142,
+        "poi": 11820442,
+        "state": 56,
+        "street": 641772,
+        "country": 1
+      },
+      "bbox": [-179.2311, 17.8315, 179.8597, 71.4411],
+      "source": "/data/.base/geofabrik:north-america-us.osm.pbf",
+      "created_unix": 1797891214
+    }
+  ],
+  "sources": [
+    {
+      "name": "canada",
+      "location": "https://download.geofabrik.de/north-america/canada-latest.osm.pbf",
+      "format": "pbf",
+      "diffs": true,
+      "importance": "/data/.importance/wikimedia-importance.csv.gz",
+      "state": {
+        "version": {
+          "sequence": 4127,
+          "timestamp": "2026-12-12T21:21:05Z",
+          "md5": "4f1c0a2de5c7b1f0e2a7c39d1b6f8e04"
+        },
+        "partitions": ["ca"],
+        "imported_at": 1797891180,
+        "checked_at": 1797891290,
+        "base": "/data/.base/canada.osm.pbf",
+        "replication": {
+          "base_url": "https://download.geofabrik.de/north-america/canada-updates",
+          "sequence": 4127,
+          "timestamp": 1797876000
+        }
+      }
+    }
+  ]
+}
+```
+
+Counts and sequence numbers above are illustrative; the field set is not.
+
+---
+
+## 9. `GET /metrics` — Prometheus
+
+Text format 0.0.4, one block per metric with `# HELP` and `# TYPE`
+(`crates/geors-api/src/metrics.rs:70-184`). Seven endpoint labels exist, fixed at compile time:
+`search, reverse, nearest, lookup, contains, status, other` (`metrics.rs:15-17`). `/api` is
+counted as `search`; every other path — including `/metrics` itself and 404s — as `other`
+(`metrics.rs:39-50`).
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `geors_requests_total` | counter | `endpoint` | Requests per endpoint, since process start. |
+| `geors_request_errors_total` | counter | `endpoint` | Responses with status ≥ 400 per endpoint. |
+| `geors_request_duration_seconds` | histogram | `endpoint`, `le` | Request latency; buckets `0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5`, `+Inf` (`metrics.rs:20-22`). Cumulative in the output (`metrics.rs:108-132`). |
+| `geors_partitions` | gauge | — | Number of loaded partitions. |
+| `geors_places` | gauge | `country`, `partition` | Places per loaded partition; a country split between sources has several partitions, so one `country` can repeat (`metrics.rs:148-155`). |
+| `geors_data_loaded_timestamp_seconds` | gauge | — | Unix seconds when the current data was opened; equals `/status.loaded_unix`. |
+| `geors_build_info` | gauge | `version`, `generation` | Value always `1`. `generation` is `/status.generation` with `"`, `\` and newlines removed (`metrics.rs:174-182`). |
+
+There are no per-status-code labels, no query-text labels (deliberately: label cardinality), and
+no in-flight or queue metrics. Latency is measured in the middleware around the handler, so it
+includes index time but excludes connection setup.
+
+### 9.1 Example output (trimmed to two endpoints)
+
+```text
+# HELP geors_requests_total HTTP requests by endpoint.
+# TYPE geors_requests_total counter
+geors_requests_total{endpoint="search"} 18422
+geors_requests_total{endpoint="reverse"} 30117
+geors_requests_total{endpoint="nearest"} 4402
+geors_requests_total{endpoint="lookup"} 55
+geors_requests_total{endpoint="contains"} 812
+geors_requests_total{endpoint="status"} 1440
+geors_requests_total{endpoint="other"} 96
+# HELP geors_request_errors_total HTTP responses with status 4xx or 5xx by endpoint.
+# TYPE geors_request_errors_total counter
+geors_request_errors_total{endpoint="search"} 37
+geors_request_errors_total{endpoint="reverse"} 2
+geors_request_errors_total{endpoint="nearest"} 0
+geors_request_errors_total{endpoint="lookup"} 0
+geors_request_errors_total{endpoint="contains"} 0
+geors_request_errors_total{endpoint="status"} 0
+geors_request_errors_total{endpoint="other"} 4
+# HELP geors_request_duration_seconds Request latency by endpoint.
+# TYPE geors_request_duration_seconds histogram
+geors_request_duration_seconds_bucket{endpoint="search",le="0.001"} 0
+geors_request_duration_seconds_bucket{endpoint="search",le="0.0025"} 3
+geors_request_duration_seconds_bucket{endpoint="search",le="0.005"} 411
+geors_request_duration_seconds_bucket{endpoint="search",le="0.01"} 6120
+geors_request_duration_seconds_bucket{endpoint="search",le="0.025"} 14008
+geors_request_duration_seconds_bucket{endpoint="search",le="0.05"} 17204
+geors_request_duration_seconds_bucket{endpoint="search",le="0.1"} 18110
+geors_request_duration_seconds_bucket{endpoint="search",le="0.25"} 18401
+geors_request_duration_seconds_bucket{endpoint="search",le="0.5"} 18419
+geors_request_duration_seconds_bucket{endpoint="search",le="1.0"} 18420
+geors_request_duration_seconds_bucket{endpoint="search",le="2.5"} 18422
+geors_request_duration_seconds_bucket{endpoint="search",le="+Inf"} 18422
+geors_request_duration_seconds_sum{endpoint="search"} 412.884312
+geors_request_duration_seconds_count{endpoint="search"} 18422
+# HELP geors_partitions Loaded country partitions.
+# TYPE geors_partitions gauge
+geors_partitions 2
+# HELP geors_places Places per loaded partition.
+# TYPE geors_places gauge
+geors_places{country="ca",partition="ca"} 12874311
+geors_places{country="us",partition="us"} 31200417
+# HELP geors_data_loaded_timestamp_seconds When the loaded data was opened (Unix time).
+# TYPE geors_data_loaded_timestamp_seconds gauge
+geors_data_loaded_timestamp_seconds 1797891302
+# HELP geors_build_info Version and loaded data generation (value is always 1).
+# TYPE geors_build_info gauge
+geors_build_info{version="0.1.0",generation="1797891247.418332091"} 1
+```
+
+---
+
+## 10. Feature properties
+
+One builder produces the properties for **every** endpoint (`crates/geors/src/geojson.rs:59-148`),
+so the shape is identical across `/search`, `/reverse`, `/nearest`, `/lookup` and `/contains`;
+only which optional fields are present differs.
+
+### 10.1 The upstream properties (commit `ea92c28`)
+
+| Property | Type | Always present | Meaning | Source |
+|---|---|---|---|---|
+| `name` | string | no | Localised name of the place; absent for most houses and for unnamed objects | `geojson.rs:64` |
+| `housenumber` | string | no | House number as text (can be `12a`, `12-14`) | `geojson.rs:65` |
+| `street` | string | no | Street name of the address | `geojson.rs:66` |
+| `postcode` | string | no | Postal code as text | `geojson.rs:67` |
+| `district` | string | no | Sub-city unit (district, suburb) from the boundary hierarchy | `geojson.rs:68` |
+| `city` | string | no | City / municipality | `geojson.rs:69` |
+| `county` | string | no | County / regional district | `geojson.rs:70` |
+| `state` | string | no | State / province | `geojson.rs:71` |
+| `country` | string | no | Country name; falls back to the partition's country name when the place has no country parent and is not itself a country (`engine.rs:175-181`) | `geojson.rs:72` |
+| `countrycode` | string | **yes** | Uppercase ISO 3166-1 alpha-2 (`CA`); falls back to the partition code (`engine.rs:150-158`) | `geojson.rs:73` |
+| `type` | string | **yes** | Layer name: `house`, `poi`, `street`, `locality`, `district`, `city`, `county`, `state`, `country` | `geojson.rs:74` |
+| `osm_type` | string | **yes** | `N`, `W` or `R` | `geojson.rs:75` |
+| `osm_id` | integer | **yes** | OSM id of the object (a merged street reports the id of one of its ways) | `geojson.rs:76` |
+| `osm_key` | string | **yes** | OSM key of the classifying tag, e.g. `amenity` | `geojson.rs:77` |
+| `osm_value` | string | **yes** | OSM value, e.g. `cafe` | `geojson.rs:78` |
+| `extent` | array of 4 floats | no | `[min_lon, min_lat, max_lon, max_lat]` — GeoJSON bbox order, unlike Photon. Present when the object has a known extent | `geojson.rs:79-85` |
+| `distance` | number | no | Metres from the query point, one decimal. Present **only when the request had a location** — a `/search` with `q` and no `lat`/`lon`, or with `bbox` only, has none; `/lookup` never has it; `/contains` always has `0.0` | `geojson.rs:86`, `engine.rs:875-897` |
+| `score` | number | **yes** | Ranking score, 4 decimals. Meaning differs per endpoint — see §11.4.1 | `geojson.rs:87` |
+| `importance` | number | **yes** | Static importance of the place in `[0, 1]`, 3 decimals | `geojson.rs:88` |
+| `center` | array of 2 floats | no | `[lon, lat]` of the place centre. Present **only** with `geometry=full` | `geojson.rs:134-147` |
+
+Aliases accepted in `layers` but never emitted in `type`: `housenumber` and `address` → `house`;
+`other` and `venue` → `poi` (`crates/geors-core/src/layer.rs:84-106`).
+
+### 10.2 The fork's new place-detail properties — implemented (commit `ea92c28`)
+
+These come from branch `feat/place-details`, not from upstream, and match the locked list in
+`playbooks/02-requirements-map.md:96-109`. They are **implemented at `ea92c28`**: the fields are on
+`Place` (`crates/geors-core/src/model.rs:102-184`), encoded in the stored document
+(`crates/geors-core/src/doc.rs:33-101`), filled from the source tags by the importer
+(`crates/geors-ingest/src/lib.rs:242-276`; the keys kept are
+`crates/geors-ingest/src/tags.rs:117-155`) and emitted by the one property builder every route
+shares (`crates/geors/src/geojson.rs:90-132`).
+
+**The on-disk format version is 9** (`crates/geors-core/src/storage.rs:31`), up from 8, because the
+document record layout changed. Consequence for a consumer: **partitions must be (re)imported by
+this build before any of these properties can exist.** A partition written by an older build does
+not merely omit them — the new binary refuses to load it with the error
+`partition 'ca' uses format v8 but this build expects v9; re-run 'geors import'`
+(`crates/geors-index/src/partition.rs:170-176`), and a failed reload leaves the previously loaded
+data in service (§13). `/status` does **not** report the format version — the ways to tell are
+`format_version` in the partition's `meta.json` (`crates/geors-core/src/storage.rs:106-121`), or
+simply that the detail properties appear at all.
+
+Rules that hold for all of them:
+
+- Returned on **every** endpoint that returns places, for every layer, wherever the tag exists —
+  all five routes go through the same builder (`geojson.rs:59-148`).
+- **Omitted when the source has no value** — never emitted as `null`, never as `""`. The builder
+  inserts a key only for a field that is set (`put`, `geojson.rs:40-44`) and inserts
+  `payment`/`diet` only when the map is not empty (`geojson.rs:126-132`). The importer trims the
+  value and takes the first non-empty tag among the source keys (`Tags::first`,
+  `tags.rs:199-207`).
+- Values are the OSM tag text, passed through verbatim as JSON **strings**: no normalisation, no
+  URL rewriting (`image` stays a link to a third-party host), no parsing of `opening_hours`. A
+  boolean-looking OSM value stays the string `"yes"`; a numeric one stays the string `"120"` —
+  nothing is coerced to a JSON boolean or number.
+- `payment` and `diet` are the only non-string properties: objects of suffix → value, both sides
+  JSON strings (`model.rs:172-179`, emitted at `geojson.rs:126-132`).
+- Each costs a little space in `docs.bin` per place that carries it.
+
+| Property | JSON type | OSM source key(s), first present wins | Meaning | Notes |
+|---|---|---|---|---|
+| `phone` | string | `phone`, `contact:phone` | telephone number as written | may include country code, spaces, `/` separators |
+| `website` | string | `website`, `contact:website` | business URL | may be protocol-relative or lack a scheme |
+| `email` | string | `email`, `contact:email` | contact address | |
+| `opening_hours` | string | `opening_hours` | OSM `opening_hours` syntax, verbatim | **not parsed**; a caller that needs machine-readable hours must parse it |
+| `brand` | string | `brand` | chain/brand name | indexed as a **name**, so it changes matching, ranking **and** prefixes — see §11.3 |
+| `brand_wikidata` | string | `brand:wikidata` | brand identity as a Wikidata Q-id | stable chain key, e.g. `Q37158` |
+| `brand_wikipedia` | string | `brand:wikipedia` | brand article, `lang:Title` form | |
+| `operator` | string | `operator` | operating company | |
+| `wikidata` | string | `wikidata` | the place's own Wikidata Q-id | already read for importance; now also returned |
+| `wikipedia` | string | `wikipedia` | the place's own article, `lang:Title` | |
+| `cuisine` | string | `cuisine` | restaurant type | OSM values are `;`-separated, e.g. `pizza;italian` |
+| `wheelchair` | string | `wheelchair` | accessibility | OSM values `yes`, `no`, `limited`, `designated` |
+| `takeaway` | string | `takeaway` | takeaway food offered | `yes`/`no`/`only` |
+| `delivery` | string | `delivery` | delivery offered | `yes`/`no` |
+| `drive_through` | string | `drive_through` | drive-through window | `yes`/`no` |
+| `outdoor_seating` | string | `outdoor_seating` | outdoor seating | `yes`/`no`/`sidewalk`/`street` |
+| `internet_access` | string | `internet_access` | internet for customers | `wlan`/`no`/`terminal`/`yes` |
+| `air_conditioning` | string | `air_conditioning` | air conditioning | `yes`/`no` |
+| `smoking` | string | `smoking` | smoking policy | `no`/`outside`/`yes`/`isolated` |
+| `capacity` | string | `capacity` | seats / capacity | **string**, even when the OSM value is numeric: the field is `Option<String>` and is emitted with `as_deref()` (`model.rs:148`, `geojson.rs:114`) |
+| `rooms` | string | `rooms` | number of rooms (hotels) | as `capacity` (`model.rs:150`, `geojson.rs:115`) |
+| `stars` | string | `stars` | hotel star rating | as `capacity` (`model.rs:152`, `geojson.rs:116`) |
+| `image` | string | `image` | URL of a representative image | third-party host; nothing is copied locally |
+| `website_menu` | string | `website:menu` | menu URL | |
+| `ref` | string | `ref` | official reference number | emitted under the key `ref`: the Rust field is `ref_` with `#[serde(rename = "ref")]` (`model.rs:159-160`), and the builder inserts `ref` (`geojson.rs:119`) |
+| `check_date` | string | `check_date`, `survey:date` | date the data was last verified | OSM date text, `YYYY-MM-DD` in practice; not normalised |
+| `level` | string | `level` | floor / level within a building | **string**: `0`, `1`, `-1`, `2;3` all come back as text (`model.rs:167`, `geojson.rs:121`) |
+| `addr_unit` | string | `addr:unit`, `addr:suite` | unit / suite within the building | complements `housenumber` |
+| `payment` | object | every `payment:*` key | accepted payment methods | map of method → OSM value, e.g. `{"cash":"yes","credit_cards":"yes","contactless":"yes","debit_cards":"yes"}`; keys are the tag suffix (`cash`, `credit_cards`, `debit_cards`, `contactless`, …), values the tag text, both JSON strings. A key with an empty suffix or empty value is dropped (`tags.rs:209-221`) |
+| `diet` | object | every `diet:*` key | dietary options | map of diet → OSM value, e.g. `{"vegan":"yes","vegetarian":"yes","gluten_free":"no"}`; same rule, keys are the suffix (`vegan`, `vegetarian`, `gluten_free`, …) |
+| `dogs` | string | `dogs` | dogs allowed | `yes`/`no`/`leashed`/`outside` |
+| `reservation` | string | `reservation` | reservations accepted | `yes`/`no`/`required`/`recommended` |
+| `atm` | string | `atm` | ATM on the premises | `yes`/`no` |
+
+Type summary, from the builder rather than the tag: **every one of the 31 single-valued properties
+is a JSON string** — the OSM tag text, unmodified, including values OSM treats as booleans or
+numbers (`yes`, `no`, `120`, `4`, `-1`) and list values (`pizza;italian`, `2;3`). The two
+exceptions are `payment` and `diet`, which are objects whose keys and values are strings. No
+detail property is ever a JSON number, boolean or array.
+
+Deliberately **not** returned, even where OSM has the tag: `operator:wikidata`, social contact
+tags (facebook / instagram / twitter / youtube), `alt_name` / `official_name` / `short_name`
+(searchable but not displayed), `description`, `fax`, `socket:*`, `fuel:*`, `toilets`,
+`changing_table`, `heritage*`, `self_service`, `indoor_seating`, `organic`, `seasonal`, `access`,
+`opening_date`, `start_date`, `beds`, `emergency`, `internet_access:fee`
+(`playbooks/02-requirements-map.md:78-94`). They are dropped at ingest rather than hidden on output:
+`is_relevant_key` never keeps them (`crates/geors-ingest/src/tags.rs:112-155`, test at
+`tags.rs:602-638`), so they cost nothing in the document either.
+
+### 10.3 Worked example — a place with the detail fields populated
+
+```sh
+curl 'http://10.0.0.242:2322/lookup?osm_ids=N1877362233'
+```
+
+```json
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "geometry": { "type": "Point", "coordinates": [-123.1209111, 49.2828402] },
+      "properties": {
+        "addr_unit": "210",
+        "air_conditioning": "yes",
+        "atm": "no",
+        "brand": "Caffè Artigiano",
+        "brand_wikidata": "Q5017166",
+        "brand_wikipedia": "en:Caffè Artigiano",
+        "capacity": "48",
+        "check_date": "2026-03-14",
+        "city": "Vancouver",
+        "country": "Canada",
+        "countrycode": "CA",
+        "county": "Metro Vancouver Regional District",
+        "cuisine": "coffee_shop;bakery",
+        "delivery": "yes",
+        "diet": { "gluten_free": "limited", "vegan": "yes", "vegetarian": "yes" },
+        "dogs": "leashed",
+        "drive_through": "no",
+        "email": "georgia@caffeartigiano.com",
+        "extent": [-123.1209362, 49.2828211, -123.1208861, 49.2828593],
+        "housenumber": "763",
+        "image": "https://upload.wikimedia.org/wikipedia/commons/9/9c/Artigiano.jpg",
+        "importance": 0.2,
+        "internet_access": "wlan",
+        "level": "0",
+        "name": "Caffè Artigiano",
+        "opening_hours": "Mo-Fr 06:00-19:00; Sa-Su 07:00-18:00",
+        "operator": "Artigiano Coffee Roasters Ltd",
+        "osm_id": 1877362233,
+        "osm_key": "amenity",
+        "osm_type": "N",
+        "osm_value": "cafe",
+        "outdoor_seating": "yes",
+        "payment": {
+          "cash": "yes",
+          "cheques": "no",
+          "contactless": "yes",
+          "credit_cards": "yes",
+          "debit_cards": "yes"
+        },
+        "phone": "+1 604-801-6663",
+        "postcode": "V7Y 1K8",
+        "ref": "CA-0042",
+        "reservation": "no",
+        "rooms": "0",
+        "score": 1.0,
+        "smoking": "no",
+        "stars": "0",
+        "state": "British Columbia",
+        "street": "West Georgia Street",
+        "takeaway": "yes",
+        "type": "poi",
+        "website": "https://caffeartigiano.com/locations/georgia",
+        "website_menu": "https://caffeartigiano.com/menu",
+        "wheelchair": "yes",
+        "wikidata": "Q5017166",
+        "wikipedia": "en:Caffè Artigiano"
+      }
+    }
+  ]
+}
+```
+
+This deliberately populates every field to show the full shape; **no real OSM object carries all
+of them.** `rooms` and `stars` are hotel tags, `drive_through` is a fast-food tag, and a café
+normally has neither. Expect a handful of these on a typical business, not thirty.
+
+---
+
+## 11. Semantics an agent has to know
+
+### 11.1 Layers
+
+Nine ordered layers, the enum order used for area specificity and importance
+(`crates/geors-core/src/layer.rs:11-21`):
+
+`house` (0) < `poi` (1) < `street` (2) < `locality` (3) < `district` (4) < `city` (5) <
+`county` (6) < `state` (7) < `country` (8)
+
+- `house` — an address point: `addr:housenumber` on a node/way, or a point interpolated along an
+  `addr:interpolation` line (`docs/architecture.md:68-80`). Carries `housenumber`, `street`,
+  `postcode`.
+- `poi` — a named thing that is not an address: amenities, shops, tourism, leisure, offices,
+  named buildings.
+- `street` — a named highway, with line geometry.
+- `locality` — a named place that is not an administrative area: hamlet, suburb, neighbourhood.
+- `district` … `country` — administrative areas from boundaries (or, where a boundary is missing,
+  from the nearest `place=*` node).
+
+`locality` and up are the "area" layers: they are the only ones `/contains` accepts, and the only
+ones indexed by polygon for containment. `layers` is a hard filter on the partition scan; an
+unknown name is a 400 listing the valid ones.
+
+### 11.2 `osm_tag` grammar
+
+`osm_tag` filters on the place's own classifying tag — the pair returned as `osm_key`/`osm_value`,
+not on arbitrary OSM tags of the object. Grammar (`crates/geors-index/src/tag_filter.rs:28-67`,
+`crates/geors-api/src/params.rs:77-83`):
+
+| Value | Rule |
+|---|---|
+| `amenity` | bare key: any place whose `osm_key` is `amenity`, any value |
+| `amenity:cafe` | key **and** value must match exactly |
+| `:cafe` | any key with value `cafe` |
+| `!amenity:parking` | exclusion: drop places matching this |
+| repeated, or comma-separated | one value per `osm_tag=`, or several in one value separated by commas — `osm_tag=amenity:cafe&osm_tag=shop:bakery` and `osm_tag=amenity:cafe,shop:bakery` are the same filter |
+
+Semantics: a place passes when it matches **any** include rule (or there are none) **and** no
+exclude rule. Exclusions always win (`tag_filter.rs:64-67`). Matching is exact string equality —
+no prefixes, no wildcards, no case folding. An empty value (`:`, `!`) is a 400.
+
+Because the filter runs on the loaded document, it costs one document decode per candidate:
+`/nearest` and the no-text `/search` apply it before truncating (exact k), a text `/search`
+applies it after scoring (§3.2, `engine.rs:542`).
+
+### 11.3 Text search
+
+Tokenisation splits on whitespace and punctuation, lowercases, and strips diacritics where the
+analyser can (`crates/geors-index/src/text.rs:180-184`).
+
+**Autocomplete (`autocomplete`, default `true`, `/search` only).** The **last** word is treated as
+a prefix unless the query string ends with whitespace — a trailing space means "this word is
+finished" (`text.rs:353-361`). `q=vadu` matches `Vaduz`; `q=vaduz ` does not treat `vaduz` as a
+prefix. `autocomplete=false` disables prefixes entirely, for exact-word search.
+
+Prefix handling, by length:
+
+| Prefix length | Behaviour |
+|---|---|
+| 1–2 chars | matched only against the *major place* n-gram field — important places only (cities and up, POIs with a Wikipedia/Wikidata link, importance ≥ 0.3), so `q=m` suggests München rather than scanning millions of names (`text.rs:54,631-637`) |
+| 3–12 chars | matched against the name-prefix n-gram field, one term lookup |
+| > 12 chars | falls back to a dictionary scan (`text.rs:46-47`) |
+
+**Major places first.** A single word of 3–5 characters being typed, with no location, no bbox, no
+`layers` and no `osm_tag`, is first looked up among major places only; the full index is searched
+only if that yields fewer hits than `limit` (`crates/geors-index/src/engine.rs:35,441-453`).
+
+**Phases, cheapest first.** A later phase runs only when the earlier ones found **nothing**
+(`engine.rs:431-436,454-459`):
+
+| Phase | What it allows | Penalty |
+|---|---|---|
+| 0 | exact terms, synonym/abbreviation expansions, prefix on the last word | 1.0 |
+| 1 | one typo (edit distance 1) | 1.0 |
+| 2 | two typos (edit distance 2) | 1.0 |
+| 3 | one word may be missing (only when the query has ≥ 2 words) | 0.5 |
+
+Edit distance is per word: 0 for words of ≤ 3 characters and for **any word containing a digit**,
+1 for 4–7 characters, 2 for 8+ (`text.rs:363-372`); a word still being typed is capped at 1
+(`text.rs:386-400`). A word the index already contains as typed is not fuzzily expanded at all —
+only unknown words pay for typo matching (`text.rs:718-724`).
+
+**Synonyms and abbreviations** are data files per language (`crates/geors-index/synonyms/`,
+languages af, ca, de, en, es, fr, it, nl), applied by country: in Canada and the US the English
+rules apply, so `st` → `street` / `saint`, `ave` → `avenue`, `blvd` → `boulevard`. A word may
+expand to a phrase. Rules are listed with `geors synonyms <words>` (`docs/configuration.md:10-34`).
+
+**Compound splitting.** A single word of ≥ 6 characters that the index does not know is split into
+2–3 parts of ≥ 3 characters (`karlmarx` → `karl marx`), up to 4 alternative splits, most parts
+first; known words of ≥ 10 characters are split too (`text.rs:193-199,755-800`).
+
+**Address context.** Every word must match in some field; fields are the name, an area's English
+name (scored like the name), alternative/translated names, address context (city, state, country,
+postcode) and house number. Per word only the best field counts. So `510 west georgia vancouver`
+works without the street name being repeated in one field.
+
+**A brand is a name, not a filter.** `brand` is written into the index's alternative-name field
+together with the place's names, translations and `alt_name` values
+(`crates/geors-index/src/text.rs:284-291`), and it is queried in the same pass as those, weighted
+**2.5** against the place's own name at **3.0** (`text.rs:59-60,585-591`). Its words also go into
+the prefix n-gram fields that drive autocomplete (`text.rs:292-300`). Three consequences, all
+observable on `/search`:
+
+- A café whose `name` is "Artigiano" is still found by `q=starbucks`, because the brand matches as
+  an alternative name.
+- It ranks **below** an otherwise similar place that carries the chain name in `name`, because the
+  alternative-name weight is lower.
+- While a word is being typed, the brand's prefixes suggest the place too, so `q=starb` returns it
+  rather than only places whose name begins with those letters.
+
+There is no `brand=` parameter and no way to ask for "only this chain"; filter the response on the
+`brand` property instead, and see §11.9 for "nearest branch".
+
+**Partition skipping.** Before each phase, a partition whose term dictionary cannot contain a
+query word (as typed, as a synonym, split, prefix or within the typo distance) is skipped
+(`engine.rs:459-473`).
+
+### 11.4 Ranking
+
+Score, computed while collecting candidates (`crates/geors-rank/src/lib.rs:10-16,60-66`):
+
+```text
+score = text
+      × (1 + importance_weight × importance)
+      × ((1 - location_bias) + location_bias × exp(-distance_m / scale_m))   # only with a focus point
+      × name_match_boost
+      × city_echo_penalty
+```
+
+Defaults, from the config in force (`crates/geors-rank/src/lib.rs:38-48`, mirrored in
+`geors.example.toml:18-30`; the deployed instance leaves them at these values):
+
+| Setting | Default | Effect |
+|---|---|---|
+| `importance_weight` | `1.0` | how much static importance multiplies the text score |
+| `location_bias` | `0.6` | share of the score driven by proximity; at distance 0 the factor is 1.0, far away it approaches 0.4 |
+| `location_bias_scale_km` | `20.0` | distance at which the proximity factor has decayed to 1/e |
+| `exact_match_boost` | `1.6` | name equals the query |
+| `prefix_match_boost` | `1.25` | name starts with the query |
+| `city_echo_penalty` | `0.5` | the name matches only the query words that are also its own city/region ("long st cape town" should not return "The Westin Cape Town") |
+
+**Where `importance` comes from.** A prior by layer — house 0.10, poi 0.20, street 0.25, locality
+0.30, district 0.40, city 0.55, county 0.60, state 0.80, country 1.00
+(`crates/geors-core/src/layer.rs:63-75`) — adjusted at import by the place type and population,
+plus a bonus for a Wikidata link: `0.35 ×` the linked article's importance when the Wikipedia
+importance file was used at import, otherwise a flat `0.1`. Above 0.9 it approaches 1 smoothly so
+large places keep their order (`docs/architecture.md:68-74`, `docs/configuration.md:135-161`).
+The file is Nominatim's `wikimedia-importance.csv.gz`, **required** for this deployment
+(`playbooks/03-deployment-design.md:85-88`). It is an import-time input: it cannot be changed
+without re-importing (`docs/configuration.md:157-158`).
+
+**Re-ranking.** After the text scan, hits are re-scored with the exact/prefix name-match boost and
+the city-echo penalty against every name the place has, then sorted by score descending
+(`engine.rs:543-571`). Then near-duplicates are dropped: same layer + same name + same house number
+within 1 km of each other (a town's place node and its boundary, unmerged street pieces)
+(`engine.rs:968-987`).
+
+#### 11.4.1 What `score` means per endpoint
+
+| Endpoint / mode | `score` is |
+|---|---|
+| `/search` with `q` | the full formula above; comparable **only within one response** |
+| `/search` with `lat`/`lon` and no `q` | proximity factor, with importance as a 0.1 % tiebreak (`engine.rs:622-626`) |
+| `/search` with `bbox` only | `importance` verbatim |
+| `/reverse`, `/nearest` | proximity factor of the distance, in `[0.4, 1]` with defaults |
+| `/lookup` | constant `1.0` |
+| `/contains` | constant `0.0` |
+
+Never compare scores across endpoints or across queries. For "closest first", sort by `distance`
+yourself or use `/nearest`.
+
+### 11.5 Distance
+
+- Metres, straight-line on a sphere: haversine between the query point and the place's **centre**
+  (fixed-point, 1e-7 degrees ≈ 1 cm before the haversine).
+- Exception: a place with **line geometry** (street, river, waterway) is measured to the nearest
+  point of its **line**, part by part, skipping parts whose bounding box cannot be closer
+  (`crates/geors-index/src/partition.rs:324-334`, `crates/geors-core/src/storage.rs:281-310`).
+  This is why a reverse-geocode 40 m from a street's midpoint still returns that street.
+- Areas (city, state, country) are measured to their **centre point**, not to their outline. A
+  `/nearest` for a country returns the country whose centre is nearest, which is rarely the
+  country you are standing in — use `/contains` for that question.
+- `distance` appears only when the request carried a location (§10.1).
+
+### 11.6 `geometry=full`
+
+`geometry=point` (default) returns the place centre as a `Point`. `geometry=full`
+(`crates/geors/src/geojson.rs:134-147`) returns the stored geometry and **adds a `center`
+property** with `[lon, lat]`:
+
+| Place | `geometry` with `full` |
+|---|---|
+| point-only (house, POI node) | `Point` — identical to `point` mode, plus `center` |
+| street, river | `LineString` for one part, `MultiLineString` for several (merged streets) |
+| area, building, boundary | `Polygon` for one outline, `MultiPolygon` for several parts |
+
+Geometry is **simplified**: about 1 m tolerance for buildings, up to tens of metres for countries
+(`docs/architecture.md:81-84`). Polygons keep their holes. Coordinates are rounded to 7 decimals.
+Full geometry is much larger on the wire — use it only when drawing or clipping.
+
+### 11.7 `lang`
+
+`lang` selects localised names from OSM's `name:<lang>` tags:
+
+- `name` on a feature → `names[lang]`, falling back to the plain `name`
+  (`crates/geors-core/src/model.rs:104-108`).
+- `country`, `state`, `county`, `city`, `district` → the admin unit's localised name with the same
+  fallback (`model.rs:41-44`, `engine.rs:150-182`).
+- `type`, `osm_key`, `osm_value`, `countrycode` are never localised.
+- An unknown or absent language silently falls back to the default name; there is no error and no
+  way to assert that a translation was found.
+
+### 11.8 Countries
+
+- `country` takes ISO 3166-1 alpha-2 codes, **any case** (`CA`, `ca`, `Ca` all work), normalised to
+  lowercase; anything that is not two ASCII letters is a 400 (`normalize_country_code`,
+  `crates/geors-core/src/lib.rs:25-32`).
+- Comma-separated for several: `country=ca,us`. Semantics are OR: any listed country.
+- An ISO code that is valid but has **no loaded partition** is a 400 with
+  `country 'fr' is not loaded (loaded: ca, us)` — not an empty result
+  (`engine.rs:316-340`).
+- In this deployment `ca` and `us` are **whole countries**, so `country=ca` covers every province
+  and territory and `country=us` every state. There are no `ca@…`/`us@…` parts to reason about;
+  the `@` form only appears when one country is imported from two sources
+  (`docs/configuration.md:117-134`).
+- There is **no state/province/county filter**. Region-level filtering is `bbox` or `radius`.
+
+### 11.9 `/search` without `q`, `/nearest` and `/reverse` are three different things
+
+| | `/search` no `q` | `/nearest` | `/reverse` |
+|---|---|---|---|
+| Requires | `lat`+`lon` **or** `bbox` | `lat`+`lon` | `lat`+`lon` |
+| Default layers | all | all | `house,poi,street,locality` |
+| Default limit | 10 | 5 | 1 |
+| Distance cap | only if `radius` | only if `radius` | **1000 m** |
+| Order with `lat`/`lon` | exact distance ascending | exact distance ascending | exact distance ascending |
+| Order with `bbox` only | importance descending | n/a | n/a |
+| Text query | yes | **no** | **no** |
+| `osm_tag` applied | before truncation (exact) | during the walk (exact) | during the walk (exact) |
+
+`/reverse` is `/nearest` with an address-like default layer set, a 1000 m default radius, a
+default limit of 1, and the same exact-distance ordering. `/search` with no text and no `radius`
+is `/nearest` with the search endpoint's defaults; add `radius` whenever a bounded answer matters.
+
+Because `/nearest` and `/search?q=` rank differently, "the three nearest Starbucks" is answered in
+two steps: find the brand with `/search?q=starbucks&lat&lon&radius=800`, then either accept that
+order (relevance × proximity — approximate for "nearest") or take the coordinates of the brand's
+branches and query `/nearest` per coordinate. `/nearest` cannot filter by brand.
+
+### 11.10 Performance envelope
+
+Measured by upstream on a 105-country, 263 M-place data set with 32 concurrent connections
+(`README.md:107-123`), useful for client timeouts:
+
+| Query | req/s | p50 | p99 |
+|---|---|---|---|
+| full address | 961 | 28 ms | 266 ms |
+| autocomplete prefix | 175 | 167 ms | 559 ms |
+| **with typos** | **67** | **441 ms** | **1.3 s** |
+| name + location bias | 287 | 95 ms | 493 ms |
+| category within 2 km | 1,279 | 23 ms | 73 ms |
+| reverse | 29,010 | 1.0 ms | 3.8 ms |
+| 10 nearest | 16,758 | 1.8 ms | 5.9 ms |
+
+Typo search is the slow path: set client timeouts of 2 s or more for text queries, and expect
+`/contains` to take seconds on its first call per country.
+
+---
+
+## 12. Limits and defaults
+
+Defaults come from `ApiConfig::default()` (`crates/geors-api/src/lib.rs:44-54`) and are unchanged
+in the deployed config (`/home/robchartier/geo/deploy/geors.toml`); they can be changed only by
+restarting the server with a different config, so read them from behaviour, not from assumption.
+
+| Setting | Value | Where enforced | Violation |
+|---|---|---|---|
+| `limit`, `/search` default | **10** | `params.rs:178` | — |
+| `limit`, `/reverse` default | **1** | `params.rs:196` | — |
+| `limit`, `/nearest` default | **5** | `params.rs:205` | — |
+| `limit` minimum | **1** | `params.rs:100-102`, `request.rs:350-356` | 400 `'limit' must be at least 1` |
+| `limit` maximum (`max_limit`) | **50** | `params.rs:103-106` | 400 `'limit' must be at most 50` |
+| `radius` maximum (`max_radius_m`) | **500000 m** (500 km) | `params.rs:111-119` | 400 `'radius' must be at most 500000 metres` |
+| `radius` minimum | > 0, finite | `request.rs:342-348` | 400 `a radius must be a positive number of metres` |
+| `/reverse` default radius (`reverse_radius_m`) | **1000 m** | `params.rs:193` | — |
+| ids per `/lookup` | **50** (`max_limit`) | `params.rs:242-247` | 400 `at most 50 ids per request` |
+| `bbox` values | exactly 4 numbers | `geom.rs:184-205` | 400 (§3.3) |
+| `lat` / `lon` range | ±90 / ±180 | `request.rs:331-340` | 400 `coordinates out of range: …` |
+| `q` length, number of words | no limit | — | — |
+| request body / URL length | no application limit; hyper/axum defaults apply `(unverified)` | — | 431/414 from the HTTP layer |
+| concurrent requests | no limit, no queue | — | — |
+| request timeout | none set in the service | — | client must time out for itself |
+| rate limiting | none | — | — |
+
+The `max_limit` value is also the cap on `osm_ids` **and** the hard ceiling on `limit` on every
+endpoint. There is no `offset`, so a result set larger than 50 cannot be paged by the server; page
+by tightening the spatial filter (`radius` reduced in steps, `bbox` windows) and by excluding
+what you already have (`osm_tag=!…` does not help here — de-duplicate by `osm_id` client-side).
+
+---
+
+## 13. Data freshness and hot reload
+
+**The marker file.** Every import and every update writes `<data>/GENERATION` with the current
+time as `"<unix_seconds>.<nanoseconds>"`, atomically (write temp, rename) — so a reader sees
+either the old value or the new one, never a partial file
+(`crates/geors-core/src/storage.rs:50-70`). It sits at `/home/robchartier/geo/data/GENERATION` on
+10.0.0.242.
+
+**Reload.** The server polls that file on `[updates] watch_interval` — **30 s** in the deployed
+config and the shipped default (`geors.example.toml:37-39`, `/home/robchartier/geo/deploy/geors.toml`,
+`crates/geors-api/src/state.rs:32-47`). When the value differs from the one loaded, the watcher
+opens the new partitions and swaps them in with an `ArcSwap`
+(`crates/geors/src/geocoder.rs:182-204`):
+
+- **Requests in flight finish on the old data.** The swap is a pointer replacement; nothing is
+  invalidated under a running query. Upstream's test: 2,875 requests during a swap, all
+  successful (`docs/updates.md:29-32`).
+- **A failed reload keeps the old data.** The error is logged (`reload failed; still serving
+  previous data`) and the next tick retries (`state.rs:40-45`). This is what happens if a
+  partition was written by a different format version.
+- Partition directories are replaced **atomically** by the importer, so the opener never sees a
+  half-written partition (`docs/configuration.md:115`).
+- Reloads are serialised by a lock (`geocoder.rs:94-95,183`), so two ticks cannot overlap.
+
+**What `/status` shows after a reload:** a new `generation`, a new `loaded_unix`, the new
+`places`/`layers`/`created_unix`/`source` per partition, and refreshed `sources[].state`.
+Partition **names** stay the same (`ca`, `us`), so a consumer comparing names will see no change;
+compare `generation` instead.
+
+**How updates actually run here.** Not inside the server: `[updates] enabled = false` in the
+deployed config. A host cron entry on 10.0.0.242 runs
+`/home/robchartier/geo/deploy/update.sh` **weekly, Sunday 03:00 America/Vancouver**, which runs a
+one-shot `docker compose run --rm` of the same image, then polls `/status` until the serving
+process reports the new generation and a smoke query returns results. It exits non-zero and logs
+if any of that fails (`/home/robchartier/geo/deploy/update.sh`, crontab
+`0 3 * * 0 …/update.sh`). The deploy directory is `/home/robchartier/geo/deploy` on 10.0.0.242,
+the data directory `/home/robchartier/geo/data`.
+
+**What an update does.** `geors update` re-imports the whole extract — there is no incremental
+re-index (`docs/updates.md:40-42`, upstream issue #1). Bandwidth is saved by diffs where the
+source publishes them: the base PBF is kept under `<data>/.base/`, missing daily `.osc.gz` diffs
+are downloaded and merged, then the partition is rebuilt. It falls back to a full download (with
+`.md5` check) when the source has no diffs, is more than 90 diffs behind, or a diff step fails
+(`docs/updates.md:1-32`).
+
+**Freshness a consumer can count on.** Data is as fresh as the last published Geofabrik diff at
+the last weekly run: up to ~7 days stale, by design. OSM edits from today will not be visible.
+Check `partitions[].created_unix` in `/status` for the truth.
+
+---
+
+## 14. Known absences and behaviours not to rely on
+
+Stated plainly, because each of these has cost someone a debugging session:
+
+1. **No `/health`, `/ready`, `/livez`.** Use `GET /status` and check HTTP 200 plus
+   `"status":"ok"` — but note that `status` is a constant, not a data check. To prove the data is
+   serving, query something you know exists (`/lookup?osm_ids=…`) or check `partitions[].places > 0`.
+2. **No authentication and no authorisation.** Anyone on the LAN can query everything.
+3. **No `sort` parameter.** Ordering is fixed per endpoint (§2, §11.9). To sort by distance from a
+   point, use `/nearest` or `/search` without `q`; for a text search, sort client-side by the
+   `distance` property.
+4. **No `q` on `/nearest`.** Sending one is silently ignored and you get the nearest places of all
+   layers. Same trap for any other param a route does not define (§1.3).
+5. **No state/province/county filter.** `country` only. Use `bbox` or `radius`.
+6. **No pagination.** No `offset`, no cursor, `limit` ≤ 50.
+7. **No runtime write API.** The index is immutable; adding data means an import. No POST, PUT or
+   DELETE anywhere.
+8. **No count.** The response has no `total`; `features.length` is all you get, and it is capped
+   by `limit`.
+9. **No intersection search, no route search, no isochrones, no address parsing into components.**
+   `q` is free text, not structured; `housenumber`/`street`/`postcode` come out, they do not go in
+   as separate parameters.
+10. **No fuzzy matching on numbers.** Edit distance is 0 for any word containing a digit
+    (`text.rs:363-366`), so a mistyped house number returns nothing.
+11. **Typo search is the slowest path** (p99 1.3 s upstream). A misspelling is not a cheap query.
+12. **The first `/contains` per country builds an index**, taking seconds; subsequent calls are
+    ~1 ms. Warm it after a reload if latency matters.
+13. **No per-request timeouts and no backpressure.** A slow query occupies a blocking worker;
+    hammering with typo queries will queue.
+14. **`/metrics` counts itself** as `endpoint="other"`, and so does every 404. Do not read `other`
+    as "unknown traffic" alone.
+15. **`/status.sources` disappears** if `sources.json` is missing or unparseable — treat a missing
+    `sources` key as "no source registry", not as an empty one.
+16. **Score is not a confidence and not comparable across queries** (§11.4.1). There is no
+    threshold that means "good match".
+17. **`extent` is not the geometry.** It is the object's bounding box, and it can be much larger
+    than the place itself (a merged street's extent spans the whole street).
+18. **`osm_id` is not unique across types.** Key results by `(osm_type, osm_id)`.
+19. **Boundary simplification leaks into `/contains`.** A point within a few metres of a border may
+    resolve to either side.
+20. **The new place-detail fields need a fresh import.** They exist only in partitions written by
+    the format-9 build; a v8 partition is refused at load, so it answers nothing rather than
+    answering without them (§10.2). Once the directory is (re)imported, an absent property means
+    the OSM object lacks the tag, not that the server dropped it.
+
+---
+
+## 15. Consumer recipes
+
+All examples target `http://10.0.0.242:2322`. Pipe through `jq` for readable output.
+
+### 15.1 Forward geocode an address
+
+```sh
+curl -sG 'http://10.0.0.242:2322/search' \
+     --data-urlencode 'q=510 West Georgia Street, Vancouver, BC' \
+     --data-urlencode 'limit=3'
+```
+
+Guidance: put the most specific part first, do not add commas as structure (they are tokenised
+away), include the city — it is the strongest disambiguator. Add `&lat&lon` only if you want
+nearby results before exact ones; a *full* address already ranks its own house first.
+
+### 15.2 Reverse geocode a coordinate
+
+```sh
+curl -s 'http://10.0.0.242:2322/reverse?lat=49.2827&lon=-123.1207&radius=150&limit=3'
+```
+
+`features[0]` is the nearest address-like place; `properties.distance` says how far it is. If
+`features` is empty, nothing address-like is within 150 m — widen `radius`, or drop `layers` to
+see POIs and areas too.
+
+### 15.3 Cafés within 500 m, nearest first
+
+```sh
+curl -s 'http://10.0.0.242:2322/nearest?lat=49.2827&lon=-123.1207&layers=poi&osm_tag=amenity:cafe&radius=500&limit=20'
+```
+
+`/nearest` gives exact distance order and applies `radius` as a cap. Do **not** use
+`/search?q=cafe` for this: that ranks by text relevance and may return cafés 4 km away.
+
+### 15.4 Nearest 5 of any category
+
+```sh
+curl -s 'http://10.0.0.242:2322/nearest?lat=49.2827&lon=-123.1207&layers=poi&osm_tag=shop:supermarket&limit=5'
+```
+
+Bare-key form for the whole family: `osm_tag=shop`. Exclude a sub-type:
+`osm_tag=shop&osm_tag=!shop:convenience`.
+
+### 15.5 Search a chain around a point — and why the order is approximate
+
+```sh
+curl -sG 'http://10.0.0.242:2322/search' \
+     --data-urlencode 'q=starbucks' \
+     --data-urlencode 'lat=49.2827' --data-urlencode 'lon=-123.1207' \
+     --data-urlencode 'radius=1500' --data-urlencode 'limit=10'
+```
+
+Order is relevance × proximity, not distance, and `brand` is searched as text through the
+alternative-name field (§11.3), so branches whose name omits the brand still match — ranked below a
+place that carries the chain name in `name`. For "the nearest branch", take the returned
+coordinates and re-query `/nearest?...&layers=poi&osm_tag=amenity:cafe`, or sort the response by
+`properties.distance` and accept the radius as the guarantee. The radius is the honest bound: what
+comes back is *within* 1500 m, in relevance order.
+
+### 15.6 A business's contact details and opening hours
+
+```sh
+curl -s 'http://10.0.0.242:2322/lookup?osm_ids=N1877362233' | jq '.features[0].properties | {name, phone, website, email, opening_hours, brand, cuisine}'
+```
+
+Only the properties the object actually has are present; `null`-check every one. If you have an
+address rather than an id, search first and carry `osm_type`+`osm_id` from the result.
+
+### 15.7 Filter by country
+
+```sh
+curl -sG 'http://10.0.0.242:2322/search' \
+     --data-urlencode 'q=coffee roasters' \
+     --data-urlencode 'country=ca' --data-urlencode 'limit=10'
+```
+
+`country=us` for the United States; `country=ca,us` for both. A country with no loaded partition
+is a 400 naming the loaded ones — treat that as "this instance has no data there", not as an
+error to retry.
+
+### 15.8 Page through results
+
+```sh
+# page 1
+curl -s 'http://10.0.0.242:2322/nearest?lat=49.2827&lon=-123.1207&layers=poi&osm_tag=amenity:cafe&radius=300&limit=50'
+# page 2: same query, smaller radius or a bbox window that excludes what you already have
+curl -s 'http://10.0.0.242:2322/search?lat=49.2827&lon=-123.1207&radius=300&bbox=-123.1250,49.2800,-123.1170,49.2840&layers=poi&osm_tag=amenity:cafe&limit=50'
+```
+
+There is no `offset`. Page by shrinking the spatial window (radius steps 5000 → 2000 → 1000 → 500
+→ 200 m, or bbox tiles), and de-duplicate by `(osm_type, osm_id)`.
+
+### 15.9 Health and readiness probe
+
+```sh
+# live? (any HTTP answer means the process is up)
+curl -fsS -o /dev/null -w '%{http_code}\n' 'http://10.0.0.242:2322/status'
+
+# serving data? (generation present, partitions non-empty)
+curl -s 'http://10.0.0.242:2322/status' \
+  | jq -e '.status == "ok" and (.partitions | length > 0) and (.generation != null)' >/dev/null \
+  && echo READY || echo NOT-READY
+
+# end-to-end: a query that must return a hit
+curl -s 'http://10.0.0.242:2322/search?q=vancouver&limit=1' | jq -e '.features | length > 0'
+```
+
+### 15.10 Detect that the data was reloaded
+
+```sh
+gen=$(curl -s 'http://10.0.0.242:2322/status' | jq -r '.generation')
+# ... some time later ...
+new=$(curl -s 'http://10.0.0.242:2322/status' | jq -r '.generation')
+[ "$gen" != "$new" ] && echo "reloaded: $gen -> $new"
+```
+
+`generation` changes when a reload completes, `loaded_unix` when it happened. The same value is
+exposed as the `generation` label of `geors_build_info`, so a Prometheus alert can fire on
+`changes(geors_build_info[1h]) > 0`. A reload is not an outage: queries during it are answered
+from the previous data.
+
+### 15.11 Warm `/contains` after a reload
+
+```sh
+curl -s 'http://10.0.0.242:2322/contains?lat=49.2827&lon=-123.1207' >/dev/null   # ~seconds, first call
+curl -s 'http://10.0.0.242:2322/contains?lat=43.6532&lon=-79.3832' >/dev/null   # same partition, ~ms
+```
+
+One call per partition (per country) is enough; the index stays for the life of the process.
+
+### 15.12 Error handling skeleton
+
+```python
+import requests
+
+BASE = "http://10.0.0.242:2322"
+
+def search(**params):
+    r = requests.get(f"{BASE}/search", params=params, timeout=10)
+    if r.status_code == 400:
+        raise ValueError(f"bad request: {r.json()['error']}")   # fix the query, do not retry
+    if r.status_code >= 500:
+        raise RuntimeError(f"server error: {r.json().get('error')}")  # retry once, then report
+    r.raise_for_status()
+    return r.json()["features"]                                  # may be []
+```
+
+---
+
+## 16. What was verified, and what was not
+
+**Verified by reading the code at commit `ea92c28` on 10.0.0.242** (branch `feat/place-details`):
+
+- The eight routes, the `/api` alias, GET-only registration, CORS layer (`lib.rs:56-75`).
+- Every parameter, default, and validation message in §3–§7 (`params.rs`, `request.rs`,
+  `tag_filter.rs`, `geom.rs:184-205`).
+- The property set, omission rules and rounding (`geojson.rs:59-148`).
+- The fork's 33 place-detail fields end to end: on the model (`model.rs:102-184`), in the stored
+  document (`doc.rs:33-101`), from the source tags with their fallbacks and `payment:`/`diet:`
+  prefixes (`crates/geors-ingest/src/lib.rs:242-276`, `tags.rs:117-155,199-221`), and as emitted
+  JSON (`geojson.rs:90-132`) — every one of them a string except `payment` and `diet`, which are
+  objects; `ref` is emitted under the key `ref`.
+- Ordering rules and the score formula per endpoint (`engine.rs:316-340,342-637,649-803,805-897`,
+  `rank/src/lib.rs:38-129`), and where a brand sits in that: the alternative-name field and its
+  2.5 weight, plus the prefix n-gram fields (`text.rs:59-60,284-300,585-591`).
+- `/status` and `/metrics` field sets and metric names (`lib.rs:175-235`, `metrics.rs:15-184`).
+- Format version **9** and the refusal of mismatched partitions (`storage.rs:31`,
+  `partition.rs:170-176`).
+- The operational facts in §0: compose ports/volumes (`/home/robchartier/geo/deploy/docker-compose.yml`),
+  config values (`/home/robchartier/geo/deploy/geors.toml`), the weekly cron entry and what
+  `update.sh` checks (`/home/robchartier/geo/deploy/.crontab.probe`, `update.sh:1-60`), the data
+  directory contents (`/home/robchartier/geo/data` exists, empty apart from `import/`), and the
+  image `geors:local` (built 2026-12-21 09:34 MST from this checkout; `docker images geors`).
+
+**Not verified — stated from documentation or reasoning, or explicitly marked in place:**
+
+- **No live response was captured.** The container is not running
+  (`curl http://127.0.0.1:2322/status` → connection refused; no `geors` container in `docker ps`),
+  and no partition has been imported yet (the data directory holds only `import/`), so nothing
+  here has been exercised over HTTP. Every JSON example is composed from the code, with
+  illustrative values: property sets, omission rules and the string-versus-object typing are exact,
+  the values are not.
+- Whether an imported v9 partition round-trips through `/status` and a live query — the format bump
+  and the encoding are read from the code and covered by the branch's unit tests, but no import has
+  been run against `ca`/`us` on this host.
+- Exact HTTP status bodies for 404/405 and malformed-query rejections are axum's; not observed.
+- Maximum request/URL size is hyper's default, not an application limit; not measured.
+- All throughput and latency figures in §11.10 are upstream's, measured on a different data set
+  (`README.md:107-123`), not measured on 10.0.0.242.
+- `/contains` first-call cost (seconds) is upstream's figure for Germany (`docs/api.md:119-120`);
+  not measured here for `ca`/`us`.
