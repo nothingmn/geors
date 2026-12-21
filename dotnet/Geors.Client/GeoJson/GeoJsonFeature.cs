@@ -15,6 +15,7 @@ public sealed class GeoJsonFeatureCollection
 
     /// <summary>The matching places. Empty when nothing matched; the server has no total count.</summary>
     [JsonPropertyName("features")]
+    [JsonConverter(typeof(GeorsListConverter<GeoJsonFeature>))]
     public List<GeoJsonFeature> Features { get; set; } = new();
 }
 

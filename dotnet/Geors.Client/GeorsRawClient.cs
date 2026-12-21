@@ -203,7 +203,7 @@ public sealed class GeorsRawClient
     /// </summary>
     /// <param name="cancellationToken">Cancels the request.</param>
     /// <returns>The status document.</returns>
-    public Task<Raw.GeorsStatusResponse> GetStatusAsync(CancellationToken cancellationToken = default) =>
+    public Task<Raw.GeorsStatusResponse> StatusAsync(CancellationToken cancellationToken = default) =>
         Get<Raw.GeorsStatusResponse>("/status", cancellationToken);
 
     /// <summary>
@@ -211,7 +211,7 @@ public sealed class GeorsRawClient
     /// </summary>
     /// <param name="cancellationToken">Cancels the request.</param>
     /// <returns>The metrics text.</returns>
-    public Task<string> GetMetricsAsync(CancellationToken cancellationToken = default) =>
+    public Task<string> MetricsAsync(CancellationToken cancellationToken = default) =>
         GeorsHttp.GetTextAsync(
             _httpClientFactory,
             GeorsServiceCollectionExtensions.RawHttpClientName,

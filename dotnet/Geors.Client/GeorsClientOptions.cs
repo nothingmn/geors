@@ -30,6 +30,15 @@ public sealed class GeorsClientOptions
     /// cold <c>/contains</c> (the server builds a per-country polygon index on first use) and a typo
     /// search (p99 about 1.3 s upstream).
     /// </summary>
+    /// <remarks>
+    /// This deadline covers the whole exchange, the response body included: the client links it into the
+    /// body read rather than relying on <see cref="HttpClient.Timeout"/>, which stops at the response
+    /// headers because requests are sent with <see cref="HttpCompletionOption.ResponseHeadersRead"/>. A
+    /// server that sends headers and then stalls mid-body therefore fails after this timeout, as a
+    /// <see cref="TaskCanceledException"/> wrapped around a <see cref="TimeoutException"/>. A caller's own
+    /// <see cref="CancellationToken"/> still cancels independently, and is reported as a plain
+    /// cancellation.
+    /// </remarks>
     public TimeSpan Timeout { get; set; } = TimeSpan.FromSeconds(30);
 
     /// <summary>The raw base URL as a validated absolute <see cref="Uri"/>.</summary>

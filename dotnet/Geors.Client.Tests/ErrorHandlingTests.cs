@@ -36,7 +36,7 @@ public sealed class ErrorHandlingTests
             HttpStatusCode.InternalServerError);
 
         var exception = await Assert.ThrowsAsync<GeorsApiException>(
-            () => client.Raw.GetStatusAsync());
+            () => client.Raw.StatusAsync());
 
         Assert.Equal(HttpStatusCode.InternalServerError, exception.StatusCode);
         Assert.Equal("internal error: index failure", exception.Message);
@@ -66,7 +66,7 @@ public sealed class ErrorHandlingTests
             HttpStatusCode.BadGateway);
 
         var exception = await Assert.ThrowsAsync<GeorsApiException>(
-            () => client.Composed.GetCategoriesAsync());
+            () => client.Composed.CategoriesAsync());
 
         Assert.Equal(HttpStatusCode.BadGateway, exception.StatusCode);
         Assert.Equal("upstream_error", exception.ErrorCode);
@@ -94,7 +94,7 @@ public sealed class ErrorHandlingTests
         var client = TestClient.WithBody("<html>502 Bad Gateway</html>", HttpStatusCode.BadGateway);
 
         var exception = await Assert.ThrowsAsync<GeorsApiException>(
-            () => client.Composed.GetCategoriesAsync());
+            () => client.Composed.CategoriesAsync());
 
         Assert.Equal(HttpStatusCode.BadGateway, exception.StatusCode);
         Assert.Null(exception.ErrorCode);
@@ -121,7 +121,7 @@ public sealed class ErrorHandlingTests
         var client = TestClient.WithBody(string.Empty);
 
         var exception = await Assert.ThrowsAsync<GeorsProtocolException>(
-            () => client.Composed.GetCategoriesAsync());
+            () => client.Composed.CategoriesAsync());
 
         Assert.Contains("empty body", exception.Message);
     }

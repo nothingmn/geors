@@ -148,7 +148,7 @@ public sealed class ComposedQueryTests
     {
         var client = TestClient.WithBody("{\"regions\":[]}");
 
-        await client.Composed.GetRegionsAsync(49.2827, -123.1207);
+        await client.Composed.RegionsAsync(49.2827, -123.1207);
 
         Assert.Equal("/v1/regions", client.LastUri.AbsolutePath);
         Assert.Equal(new[] { "lat", "lon" }, Query.Names(client.LastUri));
@@ -240,7 +240,7 @@ public sealed class ComposedQueryTests
     {
         var client = TestClient.WithBody(Fixtures.Load("v1-categories.json"));
 
-        await client.Composed.GetCategoriesAsync();
+        await client.Composed.CategoriesAsync();
 
         Assert.Equal("/v1/categories", client.LastUri.AbsolutePath);
         Assert.Equal(string.Empty, client.LastUri.Query);

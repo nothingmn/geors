@@ -208,6 +208,7 @@ public sealed class GeorsStatusResponse
 
     /// <summary>One entry per loaded partition, sorted by directory name.</summary>
     [JsonPropertyName("partitions")]
+    [JsonConverter(typeof(GeorsListConverter<GeorsPartitionStatus>))]
     public List<GeorsPartitionStatus> Partitions { get; set; } = new();
 
     /// <summary>
@@ -353,9 +354,12 @@ public sealed class GeorsSourceVersion
     [JsonPropertyName("size")]
     public long? Size { get; set; }
 
-    /// <summary>Upstream modification time, as the source publishes it.</summary>
+    /// <summary>
+    /// Local file's modification time in Unix seconds. A number on the wire (the engine stores it as a
+    /// <c>u64</c>), not an ISO date; only local sources publish it.
+    /// </summary>
     [JsonPropertyName("mtime")]
-    public string? Mtime { get; set; }
+    public long? Mtime { get; set; }
 }
 
 /// <summary>Replication state of a source's base file.</summary>

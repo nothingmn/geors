@@ -72,24 +72,53 @@ internal static class GeorsHttp
         cancellationToken.ThrowIfCancellationRequested();
 
         var client = httpClientFactory.CreateClient(httpClientName);
-        using var response = await client
-            .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
-            .ConfigureAwait(false);
 
-        var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+        // `HttpClient.Timeout` only covers the phase up to the response headers, because the request is
+        // sent with `ResponseHeadersRead`. A server that sends headers and then stalls mid-body would
+        // therefore hang until the caller's own token fired, and the documented 30-second timeout would
+        // never apply. Link the configured timeout into the body read so one deadline covers the whole
+        // exchange, and report its expiry as the framework's own timeout failure rather than as a
+        // cancellation the caller did not ask for.
+        var timeout = client.Timeout;
+        using var timeoutSource = timeout == Timeout.InfiniteTimeSpan
+            ? null
+            : new CancellationTokenSource(timeout);
+        using var linked = timeoutSource is null
+            ? null
+            : CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutSource.Token);
+        var token = linked?.Token ?? cancellationToken;
 
-        if (!response.IsSuccessStatusCode)
+        try
         {
-            var (code, message) = GeorsErrorParser.Parse(body);
-            throw new GeorsApiException(
-                message ?? $"The API answered {(int)response.StatusCode} {response.ReasonPhrase}.",
-                response.StatusCode,
-                code,
-                request.RequestUri,
-                body);
-        }
+            using var response = await client
+                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token)
+                .ConfigureAwait(false);
 
-        return body;
+            var body = await response.Content.ReadAsStringAsync(token).ConfigureAwait(false);
+
+            if (!response.IsSuccessStatusCode)
+            {
+                var (code, message) = GeorsErrorParser.Parse(body);
+                throw new GeorsApiException(
+                    message ?? $"The API answered {(int)response.StatusCode} {response.ReasonPhrase}.",
+                    response.StatusCode,
+                    code,
+                    request.RequestUri,
+                    body);
+            }
+
+            return body;
+        }
+        catch (OperationCanceledException) when (
+            timeoutSource is not null
+            && timeoutSource.IsCancellationRequested
+            && !cancellationToken.IsCancellationRequested)
+        {
+            throw new TaskCanceledException(
+                $"The request to {request.RequestUri} did not complete within "
+                + $"{timeout.TotalSeconds:0.###}s, the configured client timeout.",
+                new TimeoutException());
+        }
     }
 
     private static T Deserialize<T>(string body, Uri requestUri)

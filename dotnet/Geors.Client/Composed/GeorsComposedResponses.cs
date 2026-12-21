@@ -18,9 +18,14 @@ public sealed class ComposedError
 /// <summary>Response of <c>GET /v1/categories</c>: the plain-language terms the sidecar understands.</summary>
 public sealed class ComposedCategoriesResponse
 {
+    /// <summary>How many terms the catalogue holds — the length of <see cref="Categories"/>.</summary>
+    [JsonPropertyName("count")]
+    public int? Count { get; set; }
+
     /// <summary>The supported terms.</summary>
     [JsonPropertyName("categories")]
-    public List<GeorsCategory>? Categories { get; set; }
+    [JsonConverter(typeof(GeorsListConverter<GeorsCategory>))]
+    public List<GeorsCategory> Categories { get; set; } = new();
 }
 
 /// <summary>One plain-language category term and the OSM tag filters it expands to.</summary>
@@ -30,13 +35,18 @@ public sealed class GeorsCategory
     [JsonPropertyName("term")]
     public string? Term { get; set; }
 
-    /// <summary>The <c>osm_key:value</c> filters the term expands to.</summary>
-    [JsonPropertyName("filters")]
-    public List<string>? Filters { get; set; }
+    /// <summary>The <c>osm_key:value</c> filters the term expands to, e.g. <c>["amenity:pharmacy"]</c>.</summary>
+    [JsonPropertyName("tags")]
+    [JsonConverter(typeof(GeorsListConverter<string>))]
+    public List<string> Tags { get; set; } = new();
 
-    /// <summary>An optional readable gloss.</summary>
-    [JsonPropertyName("description")]
-    public string? Description { get; set; }
+    /// <summary>
+    /// The other words the sidecar accepts for this term, e.g. <c>["pharmacy", "chemist"]</c>. Always
+    /// present; an empty list means the term has no aliases.
+    /// </summary>
+    [JsonPropertyName("aliases")]
+    [JsonConverter(typeof(GeorsListConverter<string>))]
+    public List<string> Aliases { get; set; } = new();
 }
 
 /// <summary>
@@ -47,7 +57,8 @@ public sealed class ComposedNearbyResponse
 {
     /// <summary>The places on this page.</summary>
     [JsonPropertyName("results")]
-    public List<GeorsPlace>? Results { get; set; }
+    [JsonConverter(typeof(GeorsListConverter<GeorsPlace>))]
+    public List<GeorsPlace> Results { get; set; } = new();
 
     /// <summary>Opaque cursor for the next page, passed back as <c>page</c>. Null on the last page.</summary>
     [JsonPropertyName("next_cursor")]
@@ -65,7 +76,8 @@ public sealed class ComposedNearestResponse
 {
     /// <summary>The places found, nearest first.</summary>
     [JsonPropertyName("results")]
-    public List<GeorsPlace>? Results { get; set; }
+    [JsonConverter(typeof(GeorsListConverter<GeorsPlace>))]
+    public List<GeorsPlace> Results { get; set; } = new();
 
     /// <summary>
     /// The radius the sidecar actually used, in metres. It expands the radius itself until it has enough
@@ -80,7 +92,8 @@ public sealed class ComposedGeocodeResponse
 {
     /// <summary>The matches, best first.</summary>
     [JsonPropertyName("results")]
-    public List<GeorsGeocodeResult>? Results { get; set; }
+    [JsonConverter(typeof(GeorsListConverter<GeorsGeocodeResult>))]
+    public List<GeorsGeocodeResult> Results { get; set; } = new();
 }
 
 /// <summary>One forward-geocoding match: a formatted address plus its components and coordinates.</summary>
@@ -163,7 +176,8 @@ public sealed class ComposedReverseResponse
 
     /// <summary>The nearby named places.</summary>
     [JsonPropertyName("places")]
-    public List<GeorsPlace>? Places { get; set; }
+    [JsonConverter(typeof(GeorsListConverter<GeorsPlace>))]
+    public List<GeorsPlace> Places { get; set; } = new();
 }
 
 /// <summary>Response of <c>GET /v1/place/{osm_type}/{osm_id}</c>.</summary>
@@ -179,7 +193,8 @@ public sealed class ComposedRegionsResponse
 {
     /// <summary>The regions, most specific first (district through country).</summary>
     [JsonPropertyName("regions")]
-    public List<GeorsRegion>? Regions { get; set; }
+    [JsonConverter(typeof(GeorsListConverter<GeorsRegion>))]
+    public List<GeorsRegion> Regions { get; set; } = new();
 }
 
 /// <summary>One administrative area containing a point.</summary>
@@ -206,7 +221,8 @@ public sealed class ComposedSearchWithinResponse
 {
     /// <summary>The places on this page.</summary>
     [JsonPropertyName("results")]
-    public List<GeorsPlace>? Results { get; set; }
+    [JsonConverter(typeof(GeorsListConverter<GeorsPlace>))]
+    public List<GeorsPlace> Results { get; set; } = new();
 
     /// <summary>Opaque cursor for the next page, passed back as <c>page</c>. Null on the last page.</summary>
     [JsonPropertyName("next_cursor")]
@@ -218,7 +234,8 @@ public sealed class ComposedBatchResponse
 {
     /// <summary>One entry per request, same order as the request list.</summary>
     [JsonPropertyName("results")]
-    public List<ComposedBatchResult>? Results { get; set; }
+    [JsonConverter(typeof(GeorsListConverter<ComposedBatchResult>))]
+    public List<ComposedBatchResult> Results { get; set; } = new();
 }
 
 /// <summary>The outcome of one batched request: either <see cref="Result"/> or <see cref="Error"/>.</summary>
@@ -246,5 +263,6 @@ public sealed class ComposedCorridorResponse
 {
     /// <summary>The places, deduplicated by OSM id and sorted by distance to the polyline.</summary>
     [JsonPropertyName("results")]
-    public List<GeorsPlace>? Results { get; set; }
+    [JsonConverter(typeof(GeorsListConverter<GeorsPlace>))]
+    public List<GeorsPlace> Results { get; set; } = new();
 }

@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using System.Net;
+using System.Text;
 using Geors.Client.Composed;
 using Geors.Client.Raw;
 using Microsoft.Extensions.DependencyInjection;
@@ -42,7 +44,7 @@ public sealed class RoutingAndCancellationTests
         };
         var client = TestClient.WithBody("{\"categories\":[]}", HttpStatusCode.OK, options);
 
-        await client.Composed.GetCategoriesAsync();
+        await client.Composed.CategoriesAsync();
 
         Assert.Equal("192.0.2.11", client.LastUri.Host);
         Assert.Equal(2323, client.LastUri.Port);
@@ -115,6 +117,103 @@ public sealed class RoutingAndCancellationTests
         await cancellation.CancelAsync();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => call);
+    }
+
+    [Fact]
+    public async Task The_configured_timeout_bounds_a_body_that_stalls_after_the_headers()
+    {
+        // QA measured the opposite of what the option promises: with Timeout = 1s and a body that
+        // stalled 5s after the headers, the call returned normally after 5021 ms, because the request is
+        // sent with ResponseHeadersRead and HttpClient.Timeout only covers the header phase. The client
+        // now links its timeout into the body read, so one deadline covers the whole exchange.
+        var handler = new RecordingHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StallingContent(TimeSpan.FromSeconds(5), "{\"status\":\"ok\"}"),
+        }));
+        var raw = new GeorsRawClient(
+            new FixedTimeoutFactory(handler, TimeSpan.FromSeconds(1)),
+            new GeorsClientOptions { Timeout = TimeSpan.FromSeconds(1) });
+
+        var stopwatch = Stopwatch.StartNew();
+        var exception = await Assert.ThrowsAsync<TaskCanceledException>(() => raw.StatusAsync());
+        stopwatch.Stop();
+
+        // Bounded by the timeout, not by the 5-second stall.
+        Assert.InRange(stopwatch.ElapsedMilliseconds, 300, 3000);
+        Assert.IsType<TimeoutException>(exception.InnerException);
+        Assert.Contains("configured client timeout", exception.Message);
+    }
+
+    [Fact]
+    public async Task A_caller_cancelling_the_body_read_is_still_reported_as_a_cancellation()
+    {
+        // The timeout's expiry must not be confused with the caller's: a caller who cancels gets the
+        // standard cancellation, so existing catch blocks keep working.
+        using var cancellation = new CancellationTokenSource();
+        var handler = new RecordingHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StallingContent(TimeSpan.FromSeconds(30), "{}"),
+        }));
+        var raw = new GeorsRawClient(
+            new FixedTimeoutFactory(handler, TimeSpan.FromSeconds(20)),
+            new GeorsClientOptions { Timeout = TimeSpan.FromSeconds(20) });
+
+        var call = raw.StatusAsync(cancellation.Token);
+        await Task.Delay(100);
+        await cancellation.CancelAsync();
+
+        var exception = await Assert.ThrowsAsync<TaskCanceledException>(() => call);
+        Assert.NotEqual("TimeoutException", exception.InnerException?.GetType().Name);
+    }
+
+    /// <summary>An HTTP client with a fixed timeout over one handler.</summary>
+    private sealed class FixedTimeoutFactory : IHttpClientFactory
+    {
+        private readonly HttpMessageHandler _handler;
+        private readonly TimeSpan _timeout;
+
+        public FixedTimeoutFactory(HttpMessageHandler handler, TimeSpan timeout)
+        {
+            _handler = handler;
+            _timeout = timeout;
+        }
+
+        public HttpClient CreateClient(string name) =>
+            new(_handler, disposeHandler: false) { Timeout = _timeout };
+    }
+
+    /// <summary>A body that yields its headers immediately and its content after a delay.</summary>
+    private sealed class StallingContent : HttpContent
+    {
+        private readonly TimeSpan _delay;
+        private readonly string _body;
+
+        public StallingContent(TimeSpan delay, string body)
+        {
+            _delay = delay;
+            _body = body;
+        }
+
+        // The three-argument overload, so the token the client passes to the body read reaches the
+        // delay: this is what a real network stream does when the socket is aborted.
+        protected override async Task SerializeToStreamAsync(
+            Stream stream,
+            TransportContext? context,
+            CancellationToken cancellationToken)
+        {
+            await Task.Delay(_delay, cancellationToken).ConfigureAwait(false);
+            var bytes = Encoding.UTF8.GetBytes(_body);
+            await stream.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+        }
+
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
+            SerializeToStreamAsync(stream, context, CancellationToken.None);
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = 0;
+            return false;
+        }
     }
 
     [Fact]

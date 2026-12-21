@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Geors.Client.Composed;
 using Geors.Client.GeoJson;
 using Geors.Client.Raw;
 
@@ -186,9 +187,58 @@ public sealed class RawDeserializationTests
         Assert.True(source.Diffs);
         Assert.Equal(4127, source.State!.Version!.Sequence);
         Assert.Equal("2026-12-12T21:21:05Z", source.State.Version.Timestamp);
+        // mtime and size are numbers on the wire: a local source publishes the file's Unix mtime, and
+        // reading it as a string threw on the first live /status this client ever saw.
+        Assert.Equal(1797870911, source.State.Version.Mtime);
+        Assert.Equal(6469525046, source.State.Version.Size);
         Assert.Equal(new[] { "ca" }, source.State.Partitions);
         Assert.Equal(1797876000, source.State.Replication!.Timestamp);
         Assert.Null(source.State.LastError);
+    }
+
+    [Fact]
+    public async Task A_null_or_null_bearing_array_member_becomes_an_empty_or_filtered_list()
+    {
+        // QA measured `{"results":null}` landing as a null in a member the contract says is an array, so
+        // `.Count` on it threw. An explicit null for the array, and a null where an element belongs, both
+        // read as what the contract promises: a list, with no null in it.
+        var client = TestClient.WithBody("""
+            {"results":null,"next_cursor":null,"total_returned":0}
+            """);
+        Assert.Empty((await client.Composed.NearbyAsync(new ComposedNearbyRequest { Lat = 1, Lon = 2 })).Results);
+
+        var withHole = TestClient.WithBody("""
+            {"results":[null,{"osm_type":"N","osm_id":7,"name":"Kept"},null],"next_cursor":null,"total_returned":3}
+            """);
+        var place = Assert.Single((await withHole.Composed.NearbyAsync(new ComposedNearbyRequest { Lat = 1, Lon = 2 })).Results);
+        Assert.Equal(7, place.OsmId);
+        Assert.Equal("Kept", place.Name);
+    }
+
+    [Fact]
+    public async Task A_null_feature_collection_member_reads_as_no_features()
+    {
+        var client = TestClient.WithBody("""{"type":"FeatureCollection","features":null}""");
+
+        var response = await client.Raw.SearchAsync(new GeorsSearchRequest { Q = "anything" });
+
+        Assert.NotNull(response.Features);
+        Assert.Empty(response.Features);
+    }
+
+    [Fact]
+    public void A_member_whose_absence_means_something_stays_null()
+    {
+        // Not every collection should be coerced: /status omits `sources` when there is no registry, and
+        // the contract asks a caller to tell "no registry" from "an empty one".
+        const string body = """
+            {"status":"ok","version":"0.1.0","partitions":null}
+            """;
+
+        var status = JsonSerializer.Deserialize<GeorsStatusResponse>(body, GeorsJson.Options)!;
+
+        Assert.Empty(status.Partitions);
+        Assert.Null(status.Sources);
     }
 
     [Fact]

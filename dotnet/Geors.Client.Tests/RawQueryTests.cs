@@ -214,8 +214,8 @@ public sealed class RawQueryTests
                 ? Responses.Text("geors_partitions 2\n")
                 : Responses.Json(Fixtures.Load("status.json"))));
 
-        await client.Raw.GetStatusAsync();
-        await client.Raw.GetMetricsAsync();
+        await client.Raw.StatusAsync();
+        await client.Raw.MetricsAsync();
 
         Assert.Equal("/status", client.Handler.Requests[0].Uri.AbsolutePath);
         Assert.Equal(string.Empty, client.Handler.Requests[0].Uri.Query);

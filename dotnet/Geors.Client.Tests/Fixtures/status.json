@@ -36,7 +36,9 @@
         "version": {
           "sequence": 4127,
           "timestamp": "2026-12-12T21:21:05Z",
-          "md5": "4f1c0a2de5c7b1f0e2a7c39d1b6f8e04"
+          "md5": "4f1c0a2de5c7b1f0e2a7c39d1b6f8e04",
+          "mtime": 1797870911,
+          "size": 6469525046
         },
         "partitions": ["ca"],
         "imported_at": 1797891180,

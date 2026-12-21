@@ -68,14 +68,6 @@ public sealed class GeorsPlace
     [JsonPropertyName("open_now")]
     public bool? OpenNow { get; set; }
 
-    /// <summary>
-    /// The <c>status</c> member shown in the contract's example place object. The contract does not
-    /// define its value beyond restating the <see cref="OpenNow"/> tri-state, so it is surfaced verbatim
-    /// and should not be relied on; read <see cref="OpenNow"/>.
-    /// </summary>
-    [JsonPropertyName("status")]
-    public string? Status { get; set; }
-
     /// <summary>Chain or brand name.</summary>
     [JsonPropertyName("brand")]
     public string? Brand { get; set; }

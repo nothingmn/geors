@@ -47,7 +47,7 @@ public sealed class GeorsComposedClient
     /// </summary>
     /// <param name="cancellationToken">Cancels the request.</param>
     /// <returns>The supported terms.</returns>
-    public Task<ComposedCategoriesResponse> GetCategoriesAsync(CancellationToken cancellationToken = default) =>
+    public Task<ComposedCategoriesResponse> CategoriesAsync(CancellationToken cancellationToken = default) =>
         Get<ComposedCategoriesResponse>("/v1/categories", cancellationToken);
 
     /// <summary>
@@ -173,7 +173,7 @@ public sealed class GeorsComposedClient
     /// <param name="lon">Longitude.</param>
     /// <param name="cancellationToken">Cancels the request.</param>
     /// <returns>The regions.</returns>
-    public Task<ComposedRegionsResponse> GetRegionsAsync(
+    public Task<ComposedRegionsResponse> RegionsAsync(
         double lat,
         double lon,
         CancellationToken cancellationToken = default)

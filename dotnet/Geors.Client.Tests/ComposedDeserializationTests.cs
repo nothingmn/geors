@@ -137,18 +137,24 @@ public sealed class ComposedDeserializationTests
     }
 
     [Fact]
-    public async Task A_status_member_is_surfaced_verbatim_but_open_now_is_the_tri_state()
+    public async Task A_place_carries_open_now_as_its_only_tri_state_and_ignores_an_unexpected_member()
     {
+        // The contract's example place object showed a "status" string restating open_now; no /v1 route
+        // actually sends it (checked against the live sidecar on 2026-12-21), so it is not modelled. An
+        // unexpected member must not break deserialisation of a place that has one.
         const string json = """
-            {"place":{"osm_type":"N","osm_id":1,"open_now":true,
+            {"place":{"osm_type":"N","osm_id":3744771325,"name":"Shoppers Drug Mart","open_now":true,
+             "opening_hours":"Mo-Su 08:00-22:00","distance_m":135.1,
              "status":"open_now is true|false|null (null = hours absent or unparseable)"}}
             """;
         var client = TestClient.WithBody(json);
 
-        var place = (await client.Composed.PlaceAsync("N", 1)).Place!;
+        var place = (await client.Composed.PlaceAsync("N", 3744771325)).Place!;
 
         Assert.True(place.OpenNow);
-        Assert.Equal("open_now is true|false|null (null = hours absent or unparseable)", place.Status);
+        Assert.Equal("Mo-Su 08:00-22:00", place.OpeningHours);
+        Assert.Equal(135.1, place.DistanceM);
+        Assert.Null(typeof(GeorsPlace).GetProperty("Status"));
     }
 
     [Fact]
@@ -230,7 +236,7 @@ public sealed class ComposedDeserializationTests
     {
         var client = TestClient.WithBody(Fixtures.Load("v1-regions.json"));
 
-        var response = await client.Composed.GetRegionsAsync(49.2827, -123.1207);
+        var response = await client.Composed.RegionsAsync(49.2827, -123.1207);
 
         Assert.Equal(4, response.Regions!.Count);
         Assert.Equal(new[] { "city", "county", "state", "country" }, response.Regions.Select(r => r.Layer));
@@ -239,18 +245,42 @@ public sealed class ComposedDeserializationTests
     }
 
     [Fact]
-    public async Task Categories_parse_terms_and_their_filters()
+    public async Task Categories_parse_the_count_terms_and_their_tags()
     {
         var client = TestClient.WithBody(Fixtures.Load("v1-categories.json"));
 
-        var response = await client.Composed.GetCategoriesAsync();
+        var response = await client.Composed.CategoriesAsync();
 
-        Assert.Equal(3, response.Categories!.Count);
-        var coffee = response.Categories[0];
-        Assert.Equal("coffee", coffee.Term);
-        Assert.Equal(new[] { "amenity:cafe" }, coffee.Filters);
-        Assert.Equal("Cafés and coffee shops", coffee.Description);
-        Assert.Null(response.Categories[1].Description);
+        // The fixture is the sidecar's whole catalogue, captured from the live service: the count it
+        // reports is the length of the list, which is the invariant worth pinning.
+        Assert.Equal(response.Categories!.Count, response.Count);
+        Assert.Equal(114, response.Count);
+
+        var coffee = Assert.Single(response.Categories, c => c.Term == "coffee");
+        Assert.Equal(new[] { "amenity:cafe" }, coffee.Tags);
+        Assert.Contains("espresso", coffee.Aliases!);
+
+        // "drug store" is an alias of "pharmacy" rather than a term of its own, and a term can expand to
+        // more than one filter.
+        var pharmacy = Assert.Single(response.Categories, c => c.Term == "pharmacy");
+        Assert.Equal(new[] { "amenity:pharmacy", "healthcare:pharmacy" }, pharmacy.Tags);
+        Assert.Contains("drug store", pharmacy.Aliases!);
+        Assert.DoesNotContain(response.Categories, c => c.Term == "drug store");
+    }
+
+    [Fact]
+    public async Task Categories_carry_an_empty_alias_list_rather_than_a_null_one()
+    {
+        const string json = """
+            {"count":1,"categories":[{"term":"atm","tags":["amenity:atm"],"aliases":[]}]}
+            """;
+        var client = TestClient.WithBody(json);
+
+        var response = await client.Composed.CategoriesAsync();
+
+        var entry = Assert.Single(response.Categories!);
+        Assert.Empty(entry.Aliases!);
+        Assert.Equal(1, response.Count);
     }
 
     [Fact]
