@@ -145,5 +145,17 @@ mod tests {
         .into();
         assert_eq!(missing.status(), StatusCode::BAD_REQUEST);
         assert!(missing.message().contains("zz"));
+
+        // 502: an import or index failure is the engine's, not the caller's.
+        let upstream: ApiError = geors::Error::Import("boom".into()).into();
+        assert_eq!(upstream.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(upstream.code(), "upstream_error");
+        assert!(upstream.message().contains("boom"));
+
+        let data: ApiError =
+            geors::Error::Data(geors_index::IndexError::Format("corrupt".into())).into();
+        assert_eq!(data.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(data.code(), "upstream_error");
+        assert!(data.message().contains("corrupt"));
     }
 }
