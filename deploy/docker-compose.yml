@@ -27,7 +27,7 @@ services:
     ports:
       - "0.0.0.0:2323:2323"
     volumes:
-      - /home/robchartier/geo/data:/data
+      - /home/robchartier/geo/data:/data:ro
     environment:
       GEORS_DATA: /data
       GEORS_BIND: 0.0.0.0:2323
