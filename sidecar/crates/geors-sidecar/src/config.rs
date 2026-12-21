@@ -32,6 +32,14 @@ pub struct Config {
     /// How many candidates one page is drawn from. geors has no `offset`, so
     /// a page is "the window, minus what the cursor has already seen".
     pub page_window: usize,
+    /// The first candidate depth an `open_now=true` `/v1/nearest` read asks
+    /// for. Above it the read deepens; below it a closed head is never seen
+    /// past.
+    pub open_now_min_candidates: usize,
+    /// The widest candidate depth an `open_now=true` `/v1/nearest` read may
+    /// reach. Refused only when zero or below the minimum; the page window is
+    /// applied at use, by `open_now_cap`.
+    pub open_now_max_candidates: usize,
     /// How many places `/v1/reverse` returns beside the address.
     pub reverse_limit: usize,
     /// At most this many `/v1/batch` items per request.
@@ -52,6 +60,8 @@ impl Default for Config {
             log: "info".into(),
             categories: Arc::new(CategoryMap::embedded()),
             page_window: 500,
+            open_now_min_candidates: 50,
+            open_now_max_candidates: 500,
             reverse_limit: 10,
             batch_max: MAX_BATCH,
             batch_concurrency: 8,
@@ -94,6 +104,10 @@ impl Config {
                 .unwrap_or(defaults.log),
             categories,
             page_window: number("GEORS_PAGE_WINDOW")?.unwrap_or(defaults.page_window),
+            open_now_min_candidates: number("GEORS_OPEN_NOW_MIN_CANDIDATES")?
+                .unwrap_or(defaults.open_now_min_candidates),
+            open_now_max_candidates: number("GEORS_OPEN_NOW_MAX_CANDIDATES")?
+                .unwrap_or(defaults.open_now_max_candidates),
             reverse_limit: number("GEORS_REVERSE_LIMIT")?.unwrap_or(defaults.reverse_limit),
             batch_max: number("GEORS_BATCH_MAX")?.unwrap_or(defaults.batch_max),
             batch_concurrency: number("GEORS_BATCH_CONCURRENCY")?
@@ -128,7 +142,29 @@ impl Config {
         if self.reverse_limit == 0 {
             return Err("GEORS_REVERSE_LIMIT must be at least 1".into());
         }
+        if self.open_now_min_candidates == 0 {
+            return Err("GEORS_OPEN_NOW_MIN_CANDIDATES must be at least 1".into());
+        }
+        if self.open_now_max_candidates == 0 {
+            return Err("GEORS_OPEN_NOW_MAX_CANDIDATES must be at least 1".into());
+        }
+        // The cap is *not* refused against the page window: an operator may
+        // set it wide for the day the window moves. The relationship is
+        // enforced where it is used, by `open_now_cap`.
+        if self.open_now_min_candidates > self.open_now_max_candidates {
+            return Err(format!(
+                "GEORS_OPEN_NOW_MIN_CANDIDATES={} is greater than GEORS_OPEN_NOW_MAX_CANDIDATES={}",
+                self.open_now_min_candidates, self.open_now_max_candidates
+            ));
+        }
         Ok(())
+    }
+
+    /// The candidate cap an `open_now=true` `/v1/nearest` read may reach: the
+    /// configured maximum, no wider than the page window the route promises
+    /// never to exceed. `main` logs one line at startup when this clamp bites.
+    pub fn open_now_cap(&self) -> usize {
+        self.open_now_max_candidates.min(self.page_window)
     }
 
     /// A configuration for tests: no environment, a temporary data directory.
@@ -172,5 +208,75 @@ mod tests {
             ..Config::default()
         };
         assert!(corridor.check().is_err());
+    }
+
+    #[test]
+    fn the_open_now_candidate_depths_have_their_defaults() {
+        let c = Config::default();
+        assert_eq!(c.open_now_min_candidates, 50);
+        assert_eq!(c.open_now_max_candidates, 500);
+        assert_eq!(c.open_now_cap(), 500, "the window does not bite by default");
+        assert!(c.check().is_ok());
+    }
+
+    #[test]
+    fn the_candidate_depths_are_checked_and_named() {
+        let inverted = Config {
+            open_now_min_candidates: 600,
+            open_now_max_candidates: 500,
+            ..Config::default()
+        };
+        let message = inverted.check().unwrap_err();
+        assert!(
+            message.contains("GEORS_OPEN_NOW_MIN_CANDIDATES")
+                && message.contains("GEORS_OPEN_NOW_MAX_CANDIDATES"),
+            "{message}"
+        );
+
+        for (min, max, named) in [
+            (0, 500, "GEORS_OPEN_NOW_MIN_CANDIDATES"),
+            (50, 0, "GEORS_OPEN_NOW_MAX_CANDIDATES"),
+        ] {
+            let config = Config {
+                open_now_min_candidates: min,
+                open_now_max_candidates: max,
+                ..Config::default()
+            };
+            let message = config.check().unwrap_err();
+            assert!(message.contains(named), "{message}");
+        }
+    }
+
+    /// A cap wider than the window boots — it is not refused — and the cap in
+    /// force is the window's.
+    #[test]
+    fn a_cap_wider_than_the_window_boots_and_the_window_wins() {
+        let config = Config {
+            page_window: 200,
+            ..Config::default()
+        };
+        assert!(config.check().is_ok());
+        assert_eq!(config.open_now_max_candidates, 500);
+        assert_eq!(config.open_now_cap(), 200);
+    }
+
+    /// The clamp reaches the first fetch, not only the number this test can
+    /// read: with a 20-candidate window, `count=3` asks the engine for 20, not
+    /// for the 50 the shipped minimum would otherwise read.
+    #[test]
+    fn a_narrow_window_lowers_the_first_open_now_fetch() {
+        let config = Config {
+            page_window: 20,
+            ..Config::default()
+        };
+        assert!(config.check().is_ok());
+        assert_eq!(
+            crate::v1::nearest::open_now_first_limit(3, &config),
+            20,
+            "the window, not the 50-candidate default"
+        );
+        // Unclamped, the same request reads the default depth.
+        let wide = Config::default();
+        assert_eq!(crate::v1::nearest::open_now_first_limit(3, &wide), 50);
     }
 }

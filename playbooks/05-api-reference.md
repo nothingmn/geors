@@ -1816,7 +1816,7 @@ which rung it used.
 | `kind` | string | `any` | `brand`, `category`, or `any` |
 | `count` | integer | 3 | at most 20 |
 | `max_radius` | number | 20000 | metres; the ladder ends here |
-| `open_now` | bool | `false` | keeps only places evaluated open, and **keeps climbing** the ladder until `count` of them are found |
+| `open_now` | bool | `false` | keeps only places evaluated open, and **reads deeper at each rung** — 50 candidates by default, four times wider until `count` of them are found, the rung is exhausted, or 500 candidates — before climbing |
 
 Response: `{"results": [place...], "radius_used_m": 500.0}`.
 
@@ -1827,8 +1827,12 @@ Response: `{"results": [place...], "radius_used_m": 500.0}`.
   afterwards. A brand match is therefore approximate in the way §11.5 describes: it is the
   engine's text ranking, filtered to the radius.
 - `radius_used_m` is the rung the answer came from — "3 within 500 m" and "3 within 20 km" are
-  different answers, and the caller can tell them apart. When nothing is found it is
-  `max_radius`.
+  different answers, and the caller can tell them apart. It states the rung reached and the read
+  depth, **not** a completeness proof: with `open_now=true` a rung is read deeper — from 50
+  candidates, four times wider at a time, up to 500 — and the number says where the answer came
+  from, not that everything open inside it was found. When nothing is found it is `max_radius`,
+  and a short answer — fewer than `count` returned — also reports `max_radius`, because the
+  whole ladder was walked and did not yield `count`.
 
 ### 17.7 `GET /v1/geocode` — text to an address
 

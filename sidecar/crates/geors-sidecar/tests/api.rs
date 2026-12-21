@@ -152,6 +152,137 @@ fn data_dir() -> TempDir {
     dir
 }
 
+/// `metres` north of the reference point, on the same meridian.
+fn north(metres: f64) -> f64 {
+    LAT + metres / 111_320.0
+}
+
+/// Eight restaurants at 10–40 m that a `open_now=true` read must look past:
+/// four closed at the pinned clock (Monday 13:00 PDT), two with no opening
+/// hours, two with hours the evaluator cannot read. All eight are nearer than
+/// any open place in the fixtures below, so a truncated read sees only these.
+fn closed_head() -> Vec<Place> {
+    let hours = [
+        Some("Mo-Fr 18:00-22:00"),
+        Some("Mo-Fr 18:00-22:00"),
+        Some("Mo-Fr 18:00-22:00"),
+        Some("Mo-Fr 18:00-22:00"),
+        None,
+        None,
+        Some("sunrise-sunset"),
+        Some("sunrise-sunset"),
+    ];
+    [10.0, 14.0, 18.0, 22.0, 26.0, 30.0, 34.0, 40.0]
+        .iter()
+        .zip(hours)
+        .enumerate()
+        .map(|(i, (metres, hours))| {
+            place(
+                i as i64 + 1,
+                "amenity",
+                "restaurant",
+                &format!("Closed Head {}", i + 1),
+                north(*metres),
+                LON,
+                hours,
+            )
+        })
+        .collect()
+}
+
+/// R3's fixture: the eight closed-or-unreadable head places, and **three** open
+/// restaurants at 120, 175 and 230 m — all inside the first rung.
+fn places_with_a_closed_head() -> Vec<Place> {
+    let mut out = closed_head();
+    out.extend([120.0, 175.0, 230.0].iter().enumerate().map(|(i, metres)| {
+        place(
+            11 + i as i64,
+            "amenity",
+            "restaurant",
+            &format!("Open Restaurant {}", i + 1),
+            north(*metres),
+            LON,
+            Some("24/7"),
+        )
+    }));
+    out
+}
+
+/// The discriminator's fixture: the same eight head places, and **five** open
+/// restaurants at 120, 145, 170, 200 and 230 m — every one inside the first
+/// rung, so a correct answer lands at 250 m.
+fn places_with_a_closed_head_five_open() -> Vec<Place> {
+    let mut out = closed_head();
+    out.extend(
+        [120.0, 145.0, 170.0, 200.0, 230.0]
+            .iter()
+            .enumerate()
+            .map(|(i, metres)| {
+                place(
+                    11 + i as i64,
+                    "amenity",
+                    "restaurant",
+                    &format!("Open Restaurant {}", i + 1),
+                    north(*metres),
+                    LON,
+                    Some("24/7"),
+                )
+            }),
+    );
+    out
+}
+
+/// The eight head places inside 250 m, and three open restaurants at 260, 270
+/// and 280 m — the first rung holds none of the open ones, the second holds all
+/// three.
+fn places_with_a_closed_head_just_past_the_first_rung() -> Vec<Place> {
+    let mut out = closed_head();
+    out.extend([260.0, 270.0, 280.0].iter().enumerate().map(|(i, metres)| {
+        place(
+            11 + i as i64,
+            "amenity",
+            "restaurant",
+            &format!("Open Restaurant {}", i + 1),
+            north(*metres),
+            LON,
+            Some("24/7"),
+        )
+    }));
+    out
+}
+
+/// The cap-path fixture: 120 closed restaurants packed at 5–50 m, and three open
+/// ones at 60–90 m. Run with `open_now_max_candidates: 100`, the three open
+/// places sit behind more closed candidates than one read is allowed to see.
+fn places_behind_a_hundred_closed_places() -> Vec<Place> {
+    let mut out: Vec<Place> = (0..120)
+        .map(|i| {
+            let metres = 5.0 + (i as f64) * (45.0 / 119.0);
+            place(
+                i + 1,
+                "amenity",
+                "restaurant",
+                &format!("Closed {i}"),
+                north(metres),
+                LON,
+                Some("Mo-Fr 18:00-22:00"),
+            )
+        })
+        .collect();
+    out.extend([60.0, 75.0, 90.0].iter().enumerate().map(|(i, metres)| {
+        place(
+            201 + i as i64,
+            "amenity",
+            "restaurant",
+            &format!("Open Behind {i}"),
+            north(*metres),
+            LON,
+            Some("24/7"),
+        )
+    }));
+    out
+}
+
 fn api() -> Api {
     api_at(data_dir())
 }
@@ -159,6 +290,38 @@ fn api() -> Api {
 fn api_at(dir: TempDir) -> Api {
     let config = Config::for_tests(dir.path());
     // 2026-06-15T20:00Z is Monday 13:00 in Vancouver (PDT).
+    let clock: Arc<dyn Clock> = Arc::new(FixedClock(
+        "2026-06-15T20:00:00Z".parse::<DateTime<Utc>>().unwrap(),
+    ));
+    let state = AppState::with_clock(config, clock);
+    let geocoder = Geocoder::open(dir.path(), GeocoderConfig::default()).unwrap();
+    state.install(geocoder);
+    Api {
+        app: router(state),
+        _data: dir,
+    }
+}
+
+/// The same router as `api_at`, over a caller's fixture. `config` sets every
+/// knob; the fixture is written into a fresh temporary directory, whose path
+/// replaces `config.data_dir`, and the clock is the same pinned Monday 13:00
+/// (PDT) that makes `open_now` hour-proof.
+fn api_with_places(places: Vec<Place>, config: Config) -> Api {
+    let dir = TempDir::new().unwrap();
+    geors_index::write_partition_from_places(
+        dir.path(),
+        "ca",
+        Some("Canada".into()),
+        "test",
+        &places,
+        admins(),
+    )
+    .unwrap();
+    geors_core::storage::bump_generation(dir.path()).unwrap();
+    let config = Config {
+        data_dir: dir.path().to_path_buf(),
+        ..config
+    };
     let clock: Arc<dyn Clock> = Arc::new(FixedClock(
         "2026-06-15T20:00:00Z".parse::<DateTime<Utc>>().unwrap(),
     ));
@@ -419,6 +582,140 @@ async fn nearest_expands_until_it_finds_enough() {
     let (status, body) = get(&api, &format!("/v1/nearest?lat={LAT}&lon={LON}")).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(body["error"]["message"].as_str().unwrap().contains("'of'"));
+}
+
+/// The primary acceptance: three open places behind eight closed ones inside
+/// the first rung are reached at that rung, and asking for more than the whole
+/// fixture holds is a short answer at `max_radius`, not a wrong one.
+#[tokio::test]
+async fn nearest_reaches_count_open_places_past_a_closed_head() {
+    let api = api_with_places(places_with_a_closed_head(), Config::default());
+
+    let (status, body) = get(
+        &api,
+        &format!(
+            "/v1/nearest?lat={LAT}&lon={LON}&of=restaurant&kind=category&count=3&open_now=true"
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let results = body["results"].as_array().unwrap();
+    assert_eq!(results.len(), 3, "{body}");
+    assert!(
+        results.iter().all(|r| r["open_now"] == Value::Bool(true)),
+        "every result is open: {body}"
+    );
+    let radius = body["radius_used_m"].as_f64().unwrap();
+    assert!(
+        radius <= 500.0,
+        "three open places lie inside the first rung: {radius}"
+    );
+
+    // Five asked for, three exist: a short answer, at `max_radius`, and still
+    // nothing closed in it.
+    let (status, body) = get(
+        &api,
+        &format!(
+            "/v1/nearest?lat={LAT}&lon={LON}&of=restaurant&kind=category&count=5&open_now=true"
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let results = body["results"].as_array().unwrap();
+    assert_eq!(results.len(), 3, "the fixture holds three open: {body}");
+    assert_eq!(body["radius_used_m"], 20_000.0, "{body}");
+    assert!(
+        results.iter().all(|r| r["open_now"] == Value::Bool(true)),
+        "a short answer is not a wrong one: {body}"
+    );
+}
+
+/// The discriminator, measured rather than argued: five open places inside the
+/// first rung behind eight closed ones. A read that stops at `count + headroom`
+/// candidates never sees them; a deepening read finds all five at 250 m.
+#[tokio::test]
+async fn nearest_returns_count_past_a_head_of_eight_closed_places() {
+    let api = api_with_places(places_with_a_closed_head_five_open(), Config::default());
+    let (status, body) = get(
+        &api,
+        &format!(
+            "/v1/nearest?lat={LAT}&lon={LON}&of=restaurant&kind=category&count=5&open_now=true&max_radius=5000"
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let results = body["results"].as_array().unwrap();
+    assert_eq!(results.len(), 5, "{body}");
+    assert_eq!(
+        body["radius_used_m"], 250.0,
+        "all five open places are inside the first rung: {body}"
+    );
+    assert!(
+        results.iter().all(|r| r["open_now"] == Value::Bool(true)),
+        "every result is open: {body}"
+    );
+}
+
+/// The depth does not cost a rung: when the first rung holds no open place of
+/// this kind, the answer comes from the second one, not from `max_radius`.
+#[tokio::test]
+async fn nearest_climbs_one_rung_past_a_closed_head() {
+    let api = api_with_places(
+        places_with_a_closed_head_just_past_the_first_rung(),
+        Config::default(),
+    );
+    let (status, body) = get(
+        &api,
+        &format!(
+            "/v1/nearest?lat={LAT}&lon={LON}&of=restaurant&kind=category&count=3&open_now=true"
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let results = body["results"].as_array().unwrap();
+    assert_eq!(results.len(), 3, "{body}");
+    assert_eq!(
+        body["radius_used_m"], 500.0,
+        "the open places start at 260 m: {body}"
+    );
+    assert!(
+        results.iter().all(|r| r["open_now"] == Value::Bool(true)),
+        "every result is open: {body}"
+    );
+}
+
+/// The one behaviour the replacement requirement text promises and nothing else
+/// tests: when the cap stops the read before `count` open places are reached,
+/// the answer is **short**, not wrong — no closed place is returned and the
+/// radius says the whole ladder was walked.
+#[tokio::test]
+async fn nearest_reports_a_short_answer_when_the_candidate_cap_is_reached() {
+    let config = Config {
+        open_now_max_candidates: 100,
+        ..Config::default()
+    };
+    let api = api_with_places(places_behind_a_hundred_closed_places(), config);
+    let (status, body) = get(
+        &api,
+        &format!(
+            "/v1/nearest?lat={LAT}&lon={LON}&of=restaurant&kind=category&count=3&open_now=true"
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let results = body["results"].as_array().unwrap();
+    assert!(
+        results.len() < 3,
+        "the three open places sit behind 120 closed ones and a 100-candidate cap: {body}"
+    );
+    assert!(
+        results.iter().all(|r| r["open_now"] == Value::Bool(true)),
+        "a short answer must not carry a closed place: {body}"
+    );
+    assert_eq!(
+        body["radius_used_m"], 20_000.0,
+        "the cap stopped the depth at every rung, so the ladder ran out: {body}"
+    );
 }
 
 #[tokio::test]

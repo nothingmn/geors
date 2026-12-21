@@ -22,6 +22,16 @@ async fn main() -> ExitCode {
         .with_target(false)
         .init();
 
+    // One line when the candidate cap is wider than the page window it is
+    // applied against, so an operator reading the log sees the depth the
+    // service will actually use rather than the number in the environment.
+    if config.open_now_max_candidates > config.page_window {
+        warn!(
+            "GEORS_OPEN_NOW_MAX_CANDIDATES={} clamped to GEORS_PAGE_WINDOW={}",
+            config.open_now_max_candidates, config.page_window
+        );
+    }
+
     let bind = config.bind.clone();
     let data_dir = config.data_dir.display().to_string();
     let watch = Duration::from_secs(config.watch_secs.max(1));

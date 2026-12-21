@@ -6,16 +6,24 @@
 //! answers. This route walks a radius ladder — 250 m, 500 m, 1 km, ... — and
 //! stops at the first radius that yields enough results, reporting which one
 //! it used so the caller can tell "3 within 300 m" from "3 within 20 km".
+//!
+//! With `open_now=true` the route also reads deeper inside a rung: a rung's
+//! nearest candidates are often closed, and no radius reaches past them, so the
+//! candidate list widens four times at a time from `open_now_min_candidates`
+//! until `count` open places are found, the rung holds no more, or
+//! `open_now_max_candidates` (clamped to `page_window`) is reached.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Query, State};
-use geors::{LonLat, Nearest, Search};
+use geors::{LonLat, Nearest, OsmType, Search};
 use serde::{Deserialize, Serialize};
 
 use crate::category::Resolved;
+use crate::config::Config;
 use crate::error::ApiError;
 use crate::params;
 use crate::place::{ApiPlace, Found, open_state};
@@ -27,9 +35,13 @@ pub const DEFAULT_COUNT: usize = 3;
 pub const MAX_COUNT: usize = 20;
 pub const DEFAULT_MAX_RADIUS_M: f64 = 20_000.0;
 pub const ABSOLUTE_MAX_RADIUS_M: f64 = 100_000.0;
-/// How many results one rung asks for: more than the caller wants, because
-/// the open-now filter and the dedupe between rungs can drop some.
+/// How many candidates one rung asks for when `open_now` is off: more than the
+/// caller wants, because the dedupe between rungs can drop some.
 const HEADROOM: usize = 3;
+/// How much wider each successive read of one rung is. Four matches the
+/// engine's own widening step, so one deepening read is the engine's next size
+/// up rather than a size it has never served.
+const DEEPEN_FACTOR: usize = 4;
 
 #[derive(Debug, Default, Deserialize)]
 pub struct NearestParams {
@@ -71,6 +83,44 @@ pub fn ladder(max_radius: f64) -> Vec<f64> {
     let mut out: Vec<f64> = RUNGS.iter().copied().filter(|r| *r < max_radius).collect();
     out.push(max_radius);
     out
+}
+
+/// How many candidates the first read of a rung asks for. Unfiltered, it is
+/// today's `count + HEADROOM`: one fetch per rung, and the cost is unchanged.
+/// Filtered, it is `count`, raised to `open_now_min_candidates` so a closed head
+/// is seen past, and clamped to the cap so the read never asks wider than the
+/// page window the route promises never to exceed.
+fn first_limit(only_open: bool, count: usize, config: &Config) -> usize {
+    if only_open {
+        open_now_first_limit(count, config)
+    } else {
+        count + HEADROOM
+    }
+}
+
+/// The filtered first read's depth, on its own so the clamp can be tested
+/// against a configuration rather than through a live engine.
+pub(crate) fn open_now_first_limit(count: usize, config: &Config) -> usize {
+    count
+        .max(config.open_now_min_candidates)
+        .min(config.open_now_cap())
+}
+
+/// The limit for the next read of the same rung, or `None` when this rung is
+/// done: `count` open places are visible, the engine returned fewer than asked
+/// (so this rung holds no more of that kind), or the cap is reached. A closed
+/// head widens the read four times at a time, never past `cap`.
+pub fn next_limit(
+    limit: usize,
+    returned: usize,
+    visible: usize,
+    count: usize,
+    cap: usize,
+) -> Option<usize> {
+    if visible >= count || returned < limit || limit >= cap {
+        return None;
+    }
+    Some(limit.saturating_mul(DEEPEN_FACTOR).min(cap))
 }
 
 pub async fn run(state: &Arc<AppState>, input: NearestParams) -> Result<NearestResponse, ApiError> {
@@ -117,26 +167,42 @@ pub async fn run(state: &Arc<AppState>, input: NearestParams) -> Result<NearestR
     };
 
     let now = state.clock.now();
-    let wanted = count + HEADROOM;
+    let cap = state.config.open_now_cap();
+    let mut limit = first_limit(only_open, count, &state.config);
     let mut collected: Vec<Found> = Vec::new();
+    // The dedupe's index, kept beside `collected`: membership is a hash lookup
+    // rather than a scan, which matters once the head widens to hundreds.
+    let mut seen: HashSet<(OsmType, i64)> = HashSet::new();
     let mut radius_used = max_radius;
-    for radius in ladder(max_radius) {
-        let found = fetch(state, point, radius, &mode, wanted).await?;
-        for item in found {
-            let known = collected.iter().any(|f| {
-                f.place.osm_type == item.place.osm_type && f.place.osm_id == item.place.osm_id
-            });
-            if !known {
-                collected.push(item);
+    'rungs: for radius in ladder(max_radius) {
+        // One or more reads of this rung. A filtered read deepens until it has
+        // `count` open places, the rung holds no more of that kind, or the cap
+        // is reached; the depth carries to the next rung, so a wider radius is
+        // not re-read shallowly. An unfiltered read takes exactly one fetch,
+        // as it always has.
+        loop {
+            let found = fetch(state, point, radius, &mode, limit).await?;
+            let returned = found.len();
+            for item in found {
+                if seen.insert((item.place.osm_type, item.place.osm_id)) {
+                    collected.push(item);
+                }
             }
-        }
-        radius_used = radius;
-        let visible = collected
-            .iter()
-            .filter(|f| !only_open || open_state(f, now) == Some(true))
-            .count();
-        if visible >= count {
-            break;
+            radius_used = radius;
+            let visible = collected
+                .iter()
+                .filter(|f| !only_open || open_state(f, now) == Some(true))
+                .count();
+            if visible >= count {
+                break 'rungs;
+            }
+            if !only_open {
+                break;
+            }
+            match next_limit(limit, returned, visible, count, cap) {
+                Some(wider) => limit = wider,
+                None => break,
+            }
         }
     }
 
@@ -227,5 +293,79 @@ mod tests {
         let l = ladder(1_500.0);
         assert_eq!(l.last(), Some(&1_500.0));
         assert!(l.iter().all(|r| *r <= 1_500.0));
+    }
+
+    #[test]
+    fn the_open_now_read_starts_at_the_configured_minimum() {
+        let config = Config::default();
+        assert_eq!(first_limit(true, 3, &config), 50, "the shipped minimum");
+        assert_eq!(first_limit(true, 20, &config), 50, "count is below it");
+        let raised = Config {
+            open_now_min_candidates: 100,
+            ..Config::default()
+        };
+        assert_eq!(first_limit(true, 3, &raised), 100, "count is raised to it");
+        // And never past the cap the page window allows.
+        let narrow = Config {
+            page_window: 20,
+            ..Config::default()
+        };
+        assert_eq!(first_limit(true, 3, &narrow), 20, "the window clamps it");
+    }
+
+    #[test]
+    fn deepening_widens_four_times_on_a_closed_head() {
+        // 50 candidates read, none of them open, five wanted: four times wider.
+        assert_eq!(next_limit(50, 50, 0, 5, 500), Some(200));
+        assert_eq!(
+            next_limit(200, 200, 0, 5, 500),
+            Some(500),
+            "clamped to the cap"
+        );
+    }
+
+    #[test]
+    fn deepening_stops_at_the_cap() {
+        assert_eq!(next_limit(200, 200, 0, 5, 200), None);
+        assert_eq!(next_limit(500, 500, 0, 5, 500), None);
+        // Four times 150 is 600, but the cap is 400: the next read is 400 and
+        // that read is the last.
+        assert_eq!(next_limit(150, 150, 0, 5, 400), Some(400));
+    }
+
+    #[test]
+    fn deepening_stops_when_the_rung_holds_no_more_of_that_kind() {
+        // The engine returned fewer than asked: there is nothing further out
+        // inside this radius to read, so widen the radius instead.
+        assert_eq!(next_limit(50, 11, 2, 5, 500), None);
+        assert_eq!(next_limit(50, 0, 0, 5, 500), None);
+    }
+
+    #[test]
+    fn deepening_stops_when_the_count_is_already_visible() {
+        assert_eq!(next_limit(50, 50, 5, 5, 500), None);
+        assert_eq!(next_limit(50, 50, 6, 5, 500), None);
+    }
+
+    #[test]
+    fn an_unfiltered_read_keeps_todays_single_fetch() {
+        // The depth is unchanged when the filter is off, and `run` breaks out
+        // of the rung after that one fetch: the deepening exists to see past a
+        // closed head, and an unfiltered read has none.
+        let config = Config::default();
+        assert_eq!(first_limit(false, 3, &config), 3 + HEADROOM);
+        assert_eq!(first_limit(false, 5, &config), 5 + HEADROOM);
+        assert_eq!(
+            first_limit(
+                false,
+                3,
+                &Config {
+                    page_window: 20,
+                    ..Config::default()
+                }
+            ),
+            3 + HEADROOM,
+            "the window clamp is the filtered path's"
+        );
     }
 }
