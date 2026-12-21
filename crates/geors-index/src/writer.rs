@@ -614,6 +614,7 @@ mod tests {
             polygons: Vec::new(),
             merged_ids: vec![],
             nominatim_id: None,
+            ..Place::default()
         }
     }
 

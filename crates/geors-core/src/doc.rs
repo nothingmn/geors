@@ -30,6 +30,75 @@ struct Core {
     country_code: Option<String>,
     extent: Option<[i32; 4]>,
     merged_ids: Vec<i64>,
+    // Contact and detail tags. `default` keeps the struct decodable from a
+    // format that can leave fields out; postcard is positional, which is why
+    // adding these needs the `FORMAT_VERSION` bump.
+    #[serde(default)]
+    phone: Option<String>,
+    #[serde(default)]
+    website: Option<String>,
+    #[serde(default)]
+    email: Option<String>,
+    #[serde(default)]
+    opening_hours: Option<String>,
+    #[serde(default)]
+    brand: Option<String>,
+    #[serde(default)]
+    brand_wikidata: Option<String>,
+    #[serde(default)]
+    brand_wikipedia: Option<String>,
+    #[serde(default)]
+    operator: Option<String>,
+    #[serde(default)]
+    wikidata: Option<String>,
+    #[serde(default)]
+    wikipedia: Option<String>,
+    #[serde(default)]
+    cuisine: Option<String>,
+    #[serde(default)]
+    wheelchair: Option<String>,
+    #[serde(default)]
+    takeaway: Option<String>,
+    #[serde(default)]
+    delivery: Option<String>,
+    #[serde(default)]
+    drive_through: Option<String>,
+    #[serde(default)]
+    outdoor_seating: Option<String>,
+    #[serde(default)]
+    internet_access: Option<String>,
+    #[serde(default)]
+    air_conditioning: Option<String>,
+    #[serde(default)]
+    smoking: Option<String>,
+    #[serde(default)]
+    capacity: Option<String>,
+    #[serde(default)]
+    rooms: Option<String>,
+    #[serde(default)]
+    stars: Option<String>,
+    #[serde(default)]
+    image: Option<String>,
+    #[serde(default)]
+    website_menu: Option<String>,
+    #[serde(default)]
+    ref_: Option<String>,
+    #[serde(default)]
+    check_date: Option<String>,
+    #[serde(default)]
+    level: Option<String>,
+    #[serde(default)]
+    addr_unit: Option<String>,
+    #[serde(default)]
+    payment: BTreeMap<String, String>,
+    #[serde(default)]
+    diet: BTreeMap<String, String>,
+    #[serde(default)]
+    dogs: Option<String>,
+    #[serde(default)]
+    reservation: Option<String>,
+    #[serde(default)]
+    atm: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -105,6 +174,39 @@ fn core_of(p: &Place, implied_cc: Option<&str>) -> Core {
             ]
         }),
         merged_ids: p.merged_ids.clone(),
+        phone: p.phone.clone(),
+        website: p.website.clone(),
+        email: p.email.clone(),
+        opening_hours: p.opening_hours.clone(),
+        brand: p.brand.clone(),
+        brand_wikidata: p.brand_wikidata.clone(),
+        brand_wikipedia: p.brand_wikipedia.clone(),
+        operator: p.operator.clone(),
+        wikidata: p.wikidata.clone(),
+        wikipedia: p.wikipedia.clone(),
+        cuisine: p.cuisine.clone(),
+        wheelchair: p.wheelchair.clone(),
+        takeaway: p.takeaway.clone(),
+        delivery: p.delivery.clone(),
+        drive_through: p.drive_through.clone(),
+        outdoor_seating: p.outdoor_seating.clone(),
+        internet_access: p.internet_access.clone(),
+        air_conditioning: p.air_conditioning.clone(),
+        smoking: p.smoking.clone(),
+        capacity: p.capacity.clone(),
+        rooms: p.rooms.clone(),
+        stars: p.stars.clone(),
+        image: p.image.clone(),
+        website_menu: p.website_menu.clone(),
+        ref_: p.ref_.clone(),
+        check_date: p.check_date.clone(),
+        level: p.level.clone(),
+        addr_unit: p.addr_unit.clone(),
+        payment: p.payment.clone(),
+        diet: p.diet.clone(),
+        dogs: p.dogs.clone(),
+        reservation: p.reservation.clone(),
+        atm: p.atm.clone(),
     }
 }
 
@@ -142,6 +244,39 @@ fn place_of(c: Core, o: Outer, implied_cc: Option<&str>) -> Result<Place, DocErr
         polygons: Vec::new(),
         merged_ids: c.merged_ids,
         nominatim_id: None,
+        phone: c.phone,
+        website: c.website,
+        email: c.email,
+        opening_hours: c.opening_hours,
+        brand: c.brand,
+        brand_wikidata: c.brand_wikidata,
+        brand_wikipedia: c.brand_wikipedia,
+        operator: c.operator,
+        wikidata: c.wikidata,
+        wikipedia: c.wikipedia,
+        cuisine: c.cuisine,
+        wheelchair: c.wheelchair,
+        takeaway: c.takeaway,
+        delivery: c.delivery,
+        drive_through: c.drive_through,
+        outdoor_seating: c.outdoor_seating,
+        internet_access: c.internet_access,
+        air_conditioning: c.air_conditioning,
+        smoking: c.smoking,
+        capacity: c.capacity,
+        rooms: c.rooms,
+        stars: c.stars,
+        image: c.image,
+        website_menu: c.website_menu,
+        ref_: c.ref_,
+        check_date: c.check_date,
+        level: c.level,
+        addr_unit: c.addr_unit,
+        payment: c.payment,
+        diet: c.diet,
+        dogs: c.dogs,
+        reservation: c.reservation,
+        atm: c.atm,
     })
 }
 
@@ -265,6 +400,120 @@ mod tests {
             polygons: Vec::new(),
             merged_ids: vec![5, 6],
             nominatim_id: None,
+            ..Place::default()
+        }
+    }
+
+    /// Every contact / detail field set, for the round-trip below.
+    fn place_with_details() -> Place {
+        let mut p = place();
+        p.phone = Some("+423 235 03 00".into());
+        p.website = Some("https://www.kunstmuseum.li/".into());
+        p.email = Some("info@kunstmuseum.li".into());
+        p.opening_hours = Some("Tu-Su 10:00-17:00".into());
+        p.brand = Some("Kunstmuseum".into());
+        p.brand_wikidata = Some("Q677275".into());
+        p.brand_wikipedia = Some("en:Kunstmuseum Liechtenstein".into());
+        p.operator = Some("Stiftung Kunstmuseum".into());
+        p.wikidata = Some("Q677275".into());
+        p.wikipedia = Some("de:Kunstmuseum Liechtenstein".into());
+        p.cuisine = Some("regional".into());
+        p.wheelchair = Some("yes".into());
+        p.takeaway = Some("yes".into());
+        p.delivery = Some("no".into());
+        p.drive_through = Some("no".into());
+        p.outdoor_seating = Some("yes".into());
+        p.internet_access = Some("wlan".into());
+        p.air_conditioning = Some("yes".into());
+        p.smoking = Some("no".into());
+        p.capacity = Some("120".into());
+        p.rooms = Some("3".into());
+        p.stars = Some("4".into());
+        p.image = Some("https://img.example/kunstmuseum.jpg".into());
+        p.website_menu = Some("https://www.kunstmuseum.li/menu".into());
+        p.ref_ = Some("LI-1234".into());
+        p.check_date = Some("2026-11-02".into());
+        p.level = Some("0".into());
+        p.addr_unit = Some("Suite 4".into());
+        p.payment.insert("cash".into(), "yes".into());
+        p.payment.insert("credit_cards".into(), "yes".into());
+        p.diet.insert("vegetarian".into(), "only".into());
+        p.dogs = Some("leashed".into());
+        p.reservation = Some("required".into());
+        p.atm = Some("yes".into());
+        p
+    }
+
+    #[test]
+    fn detail_fields_roundtrip() {
+        let p = place_with_details();
+        // Both encodings carry every detail field.
+        let mut buf = Vec::new();
+        encode_full(&p, &mut buf).unwrap();
+        assert_eq!(decode_full(&buf).unwrap(), p);
+        let mut tags = TagTable::default();
+        let mut buf = Vec::new();
+        encode_stored(&p, &mut tags, "LI", &mut buf).unwrap();
+        let back = decode_stored(&buf, &tags.pairs, "LI", p.layer, p.importance, p.center).unwrap();
+        assert_eq!(back, p);
+        assert_eq!(back.payment.get("cash").map(String::as_str), Some("yes"));
+        assert_eq!(
+            back.diet.get("vegetarian").map(String::as_str),
+            Some("only")
+        );
+        // The JSON property names are the OSM-facing ones (`ref`, not `ref_`).
+        let json = serde_json::to_value(&p).unwrap();
+        assert_eq!(json.get("ref").and_then(|v| v.as_str()), Some("LI-1234"));
+        assert!(json.get("ref_").is_none(), "{json}");
+        assert_eq!(
+            json.get("brand_wikidata").and_then(|v| v.as_str()),
+            Some("Q677275")
+        );
+    }
+
+    #[test]
+    fn absent_details_stay_absent() {
+        let p = place();
+        let json = serde_json::to_value(&p).unwrap();
+        for key in [
+            "phone",
+            "website",
+            "email",
+            "opening_hours",
+            "brand",
+            "brand_wikidata",
+            "brand_wikipedia",
+            "operator",
+            "wikidata",
+            "wikipedia",
+            "cuisine",
+            "wheelchair",
+            "takeaway",
+            "delivery",
+            "drive_through",
+            "outdoor_seating",
+            "internet_access",
+            "air_conditioning",
+            "smoking",
+            "capacity",
+            "rooms",
+            "stars",
+            "image",
+            "website_menu",
+            "ref",
+            "check_date",
+            "level",
+            "addr_unit",
+            "payment",
+            "diet",
+            "dogs",
+            "reservation",
+            "atm",
+        ] {
+            assert!(
+                json.get(key).is_none(),
+                "{key} must not be stored when unset"
+            );
         }
     }
 

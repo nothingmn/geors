@@ -290,6 +290,7 @@ mod tests {
             polygons: Vec::new(),
             merged_ids: Vec::new(),
             nominatim_id: None,
+            ..Place::default()
         }
     }
 

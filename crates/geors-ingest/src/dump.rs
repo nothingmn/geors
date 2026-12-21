@@ -397,6 +397,7 @@ impl DumpBuilder {
             polygons,
             merged_ids: Vec::new(),
             nominatim_id: id_string(&d.place_id).and_then(|s| s.parse().ok()),
+            ..Place::default()
         })
     }
 }

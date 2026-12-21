@@ -87,6 +87,50 @@ pub fn feature(hit: &Hit, out: &Output) -> Feature {
     props.insert("score".into(), round(hit.score as f64, 4).into());
     props.insert("importance".into(), round(p.importance as f64, 3).into());
 
+    // Contact and detail tags: present only where the source tag exists.
+    put(&mut props, "phone", p.phone.as_deref());
+    put(&mut props, "website", p.website.as_deref());
+    put(&mut props, "email", p.email.as_deref());
+    put(&mut props, "opening_hours", p.opening_hours.as_deref());
+    put(&mut props, "brand", p.brand.as_deref());
+    put(&mut props, "brand_wikidata", p.brand_wikidata.as_deref());
+    put(&mut props, "brand_wikipedia", p.brand_wikipedia.as_deref());
+    put(&mut props, "operator", p.operator.as_deref());
+    put(&mut props, "wikidata", p.wikidata.as_deref());
+    put(&mut props, "wikipedia", p.wikipedia.as_deref());
+    put(&mut props, "cuisine", p.cuisine.as_deref());
+    put(&mut props, "wheelchair", p.wheelchair.as_deref());
+    put(&mut props, "takeaway", p.takeaway.as_deref());
+    put(&mut props, "delivery", p.delivery.as_deref());
+    put(&mut props, "drive_through", p.drive_through.as_deref());
+    put(&mut props, "outdoor_seating", p.outdoor_seating.as_deref());
+    put(&mut props, "internet_access", p.internet_access.as_deref());
+    put(
+        &mut props,
+        "air_conditioning",
+        p.air_conditioning.as_deref(),
+    );
+    put(&mut props, "smoking", p.smoking.as_deref());
+    put(&mut props, "capacity", p.capacity.as_deref());
+    put(&mut props, "rooms", p.rooms.as_deref());
+    put(&mut props, "stars", p.stars.as_deref());
+    put(&mut props, "image", p.image.as_deref());
+    put(&mut props, "website_menu", p.website_menu.as_deref());
+    put(&mut props, "ref", p.ref_.as_deref());
+    put(&mut props, "check_date", p.check_date.as_deref());
+    put(&mut props, "level", p.level.as_deref());
+    put(&mut props, "addr_unit", p.addr_unit.as_deref());
+    put(&mut props, "dogs", p.dogs.as_deref());
+    put(&mut props, "reservation", p.reservation.as_deref());
+    put(&mut props, "atm", p.atm.as_deref());
+    // `payment:*` and `diet:*` as objects of suffix -> value.
+    if !p.payment.is_empty() {
+        props.insert("payment".into(), json!(p.payment));
+    }
+    if !p.diet.is_empty() {
+        props.insert("diet".into(), json!(p.diet));
+    }
+
     let geometry = if out.full_geometry {
         props.insert(
             "center".into(),

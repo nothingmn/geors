@@ -98,6 +98,153 @@ pub struct Place {
     /// document: it lives in the text index.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nominatim_id: Option<i64>,
+
+    // ---- Contact and detail tags -------------------------------------
+    // Kept when the source tag exists, absent otherwise (never null-filled).
+    // The OSM keys each one comes from are listed in
+    // `playbooks/02-requirements-map.md`, "Final field list".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub website: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opening_hours: Option<String>,
+    /// The chain a place belongs to ("Starbucks"). Also indexed as
+    /// searchable text, so a chain query finds branded places.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brand: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brand_wikidata: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brand_wikipedia: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wikidata: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wikipedia: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cuisine: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wheelchair: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takeaway: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drive_through: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outdoor_seating: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub internet_access: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub air_conditioning: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smoking: Option<String>,
+    /// Values stay text: OSM uses `50`, `4`, `3.5`, `100+`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capacity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rooms: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stars: Option<String>,
+    /// URL of a photo on a third-party host; nothing is copied locally.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub website_menu: Option<String>,
+    /// `ref` is a Rust keyword, hence the trailing underscore.
+    #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
+    pub ref_: Option<String>,
+    /// When the tags were last checked on the ground (`check_date`,
+    /// `survey:date`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_date: Option<String>,
+    /// Floor or unit level of a shop inside a building (`0`, `1`, `-1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
+    /// Unit or suite inside a building (`addr:unit`, `addr:suite`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub addr_unit: Option<String>,
+    /// `payment:*` tags: suffix (`cash`, `credit_cards`, `contactless`, ...)
+    /// to value (`yes`, `no`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub payment: BTreeMap<String, String>,
+    /// `diet:*` tags: suffix (`vegan`, `vegetarian`, `gluten_free`, ...) to
+    /// value (`yes`, `only`, `no`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub diet: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dogs: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reservation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub atm: Option<String>,
+}
+
+impl Default for Place {
+    /// A place with nothing set, for fixtures and sources that carry no
+    /// tags (struct update syntax: `Place { osm_id: 1, ..Place::default() }`).
+    fn default() -> Self {
+        Place {
+            osm_type: OsmType::Node,
+            osm_id: 0,
+            osm_key: String::new(),
+            osm_value: String::new(),
+            layer: Layer::House,
+            name: None,
+            names: BTreeMap::new(),
+            alt_names: Vec::new(),
+            housenumber: None,
+            street: None,
+            postcode: None,
+            city: None,
+            parents: Vec::new(),
+            country_code: None,
+            center: LonLat::new(0.0, 0.0),
+            extent: None,
+            importance: 0.0,
+            lines: Vec::new(),
+            polygons: Vec::new(),
+            merged_ids: Vec::new(),
+            nominatim_id: None,
+            phone: None,
+            website: None,
+            email: None,
+            opening_hours: None,
+            brand: None,
+            brand_wikidata: None,
+            brand_wikipedia: None,
+            operator: None,
+            wikidata: None,
+            wikipedia: None,
+            cuisine: None,
+            wheelchair: None,
+            takeaway: None,
+            delivery: None,
+            drive_through: None,
+            outdoor_seating: None,
+            internet_access: None,
+            air_conditioning: None,
+            smoking: None,
+            capacity: None,
+            rooms: None,
+            stars: None,
+            image: None,
+            website_menu: None,
+            ref_: None,
+            check_date: None,
+            level: None,
+            addr_unit: None,
+            payment: BTreeMap::new(),
+            diet: BTreeMap::new(),
+            dogs: None,
+            reservation: None,
+            atm: None,
+        }
+    }
 }
 
 impl Place {
@@ -107,12 +254,15 @@ impl Place {
             .map(String::as_str)
     }
 
-    /// Every name this place should be found by.
+    /// Every name this place should be found by: its own name, translations,
+    /// alternative names, and its brand (a chain is looked up by brand, but
+    /// the brand is not part of the displayed name).
     pub fn all_names(&self) -> impl Iterator<Item = &str> {
         self.name
             .iter()
             .chain(self.names.values())
             .chain(self.alt_names.iter())
+            .chain(self.brand.iter())
             .map(String::as_str)
     }
 

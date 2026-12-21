@@ -28,6 +28,7 @@ fn place(id: i64, layer: Layer, name: &str, lon: f64, lat: f64) -> Place {
         polygons: Vec::new(),
         merged_ids: Vec::new(),
         nominatim_id: None,
+        ..Place::default()
     }
 }
 

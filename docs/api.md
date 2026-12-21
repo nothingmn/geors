@@ -140,7 +140,13 @@ per country, `geors_data_loaded_timestamp_seconds` and `geors_build_info`
     "type": "poi",
     "osm_type": "W", "osm_id": 28712148, "osm_key": "tourism", "osm_value": "museum",
     "extent": [9.5217145, 47.1393789, 9.522507, 47.1396136],
-    "distance": 169.2, "score": 20.7156, "importance": 0.3
+    "distance": 169.2, "score": 20.7156, "importance": 0.3,
+    "phone": "+423 235 03 00", "website": "https://www.kunstmuseum.li/",
+    "email": "info@kunstmuseum.li", "opening_hours": "Tu-Su 10:00-17:00",
+    "brand": "Kunstmuseum", "brand_wikidata": "Q677275",
+    "wikidata": "Q677275", "wikipedia": "de:Kunstmuseum Liechtenstein",
+    "payment": { "cash": "yes", "credit_cards": "yes" },
+    "diet": { "vegetarian": "yes" }
   }
 }
 ```
@@ -148,3 +154,31 @@ per country, `geors_data_loaded_timestamp_seconds` and `geors_build_info`
 `extent` is `[min_lon, min_lat, max_lon, max_lat]`, following GeoJSON bbox
 order (Photon uses a different order). `distance` is in metres and appears
 only when a location was given.
+
+### Contact and detail properties
+
+A place also carries the tags OSM has for it, each omitted when the source
+has no value (never `null`):
+
+| Property | OSM source keys (first present wins) |
+|---|---|
+| `phone` | `phone`, `contact:phone` |
+| `website` | `website`, `contact:website` |
+| `email` | `email`, `contact:email` |
+| `opening_hours` | `opening_hours` (OSM syntax, passed through as text) |
+| `brand`, `brand_wikidata`, `brand_wikipedia` | `brand`, `brand:wikidata`, `brand:wikipedia` |
+| `operator` | `operator` |
+| `wikidata`, `wikipedia` | `wikidata`, `wikipedia` |
+| `cuisine` | `cuisine` |
+| `wheelchair`, `takeaway`, `delivery`, `drive_through`, `outdoor_seating`, `internet_access`, `air_conditioning`, `smoking`, `dogs`, `reservation`, `atm` | the same key |
+| `capacity`, `rooms`, `stars`, `level` | the same key, as text (`"40"`, `"3.5"`) |
+| `image`, `website_menu` | `image`, `website:menu` (URLs, nothing copied locally) |
+| `ref` | `ref` |
+| `check_date` | `check_date`, `survey:date` |
+| `addr_unit` | `addr:unit`, `addr:suite` |
+| `payment` | `payment:*` as an object: `{ "cash": "yes", "credit_cards": "no" }` |
+| `diet` | `diet:*` as an object: `{ "vegan": "only", "vegetarian": "yes" }` |
+
+`brand` is searchable as text as well as returned: a query for the chain finds
+places named anything (`q=starbucks` returns a shop called `Coffee House`).
+Alternative and official names stay search-only and are not returned.

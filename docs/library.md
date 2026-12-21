@@ -260,7 +260,7 @@ for hit in &hits {
 
 | field | |
 |---|---|
-| `hit.place` | the `Place`: `name`, `names` (per language), `alt_names`, `layer`, `osm_type`, `osm_id`, `osm_key`, `osm_value`, `housenumber`, `street`, `postcode`, `center`, `extent`, `importance`, `country_code` |
+| `hit.place` | the `Place`: `name`, `names` (per language), `alt_names`, `layer`, `osm_type`, `osm_id`, `osm_key`, `osm_value`, `housenumber`, `street`, `postcode`, `center`, `extent`, `importance`, `country_code`, and the tags the source had: `phone`, `website`, `email`, `opening_hours`, `brand`, `brand_wikidata`, `brand_wikipedia`, `operator`, `wikidata`, `wikipedia`, `cuisine`, `wheelchair`, `takeaway`, `delivery`, `drive_through`, `outdoor_seating`, `internet_access`, `air_conditioning`, `smoking`, `capacity`, `rooms`, `stars`, `image`, `website_menu`, `ref_`, `check_date`, `level`, `addr_unit`, `payment`/`diet` (maps of tag suffix to value), `dogs`, `reservation`, `atm` |
 | `hit.address(lang)` | `Address { district, city, county, state, country, country_code }` |
 | `hit.distance_m` | metres from the request's point, if it had one |
 | `hit.score` | ranking score (only comparable within one response) |

@@ -106,12 +106,62 @@ const IGNORED: &[(&str, &str)] = &[
     ("power", "line"),
 ];
 
+/// Contact and detail tags kept per place and returned by every endpoint.
+/// The locked list is in `playbooks/02-requirements-map.md`, "Final field
+/// list"; `wikidata` and `wikipedia` are already in [`KEEP_KEYS`].
+/// Deliberately absent: other `contact:*` keys, `operator:wikidata`,
+/// `description`, `fax`, `socket:*`, `fuel:*`, the `toilets*` family,
+/// `changing_table`, `heritage*`, `self_service`, `indoor_seating`,
+/// `organic`, `seasonal`, `access`, `opening_date`, `start_date`, `beds`,
+/// `emergency`, `wheelchair:description` and `internet_access:fee`.
+const DETAIL_KEYS: &[&str] = &[
+    "phone",
+    "contact:phone",
+    "website",
+    "contact:website",
+    "email",
+    "contact:email",
+    "opening_hours",
+    "brand",
+    "brand:wikidata",
+    "brand:wikipedia",
+    "operator",
+    "cuisine",
+    "wheelchair",
+    "takeaway",
+    "delivery",
+    "drive_through",
+    "outdoor_seating",
+    "internet_access",
+    "air_conditioning",
+    "smoking",
+    "capacity",
+    "rooms",
+    "stars",
+    "image",
+    "website:menu",
+    "ref",
+    "check_date",
+    "survey:date",
+    "level",
+    "addr:unit",
+    "addr:suite",
+    "dogs",
+    "reservation",
+    "atm",
+];
+
+/// Tag families kept as a small map: prefix -> the map's name.
+const DETAIL_PREFIXES: &[&str] = &["payment:", "diet:"];
+
 pub fn is_relevant_key(k: &str) -> bool {
     k.starts_with("name")
         || k.starts_with("addr:")
+        || DETAIL_PREFIXES.iter().any(|p| k.starts_with(p))
         || KEEP_KEYS.contains(&k)
         || POI_KEYS.contains(&k)
         || ALT_NAME_KEYS.contains(&k)
+        || DETAIL_KEYS.contains(&k)
 }
 
 /// Cheap pre-check on raw tags before allocating anything.
@@ -143,6 +193,28 @@ impl Tags {
 
     pub fn has(&self, key: &str) -> bool {
         self.get(key).is_some()
+    }
+
+    /// First non-empty value among `keys`, trimmed.
+    pub fn first(&self, keys: &[&str]) -> Option<String> {
+        keys.iter()
+            .filter_map(|k| self.get(k))
+            .map(str::trim)
+            .find(|v| !v.is_empty())
+            .map(str::to_string)
+    }
+
+    /// Values of a tag family (`payment:cash=yes` with prefix `payment:`),
+    /// keyed by the suffix.
+    pub fn prefixed(&self, prefix: &str) -> BTreeMap<String, String> {
+        self.0
+            .iter()
+            .filter_map(|(k, v)| {
+                let suffix = k.strip_prefix(prefix)?;
+                let v = v.trim();
+                (!suffix.is_empty() && !v.is_empty()).then(|| (suffix.to_string(), v.to_string()))
+            })
+            .collect()
     }
 
     pub fn name(&self) -> Option<&str> {
@@ -476,5 +548,157 @@ mod tests {
         assert_eq!(t.localized_names().len(), 1);
         assert_eq!(t.alt_names(), vec!["Faduz", "Vadutz"]);
         assert_eq!(t.country_code(), Some("li".into()));
+    }
+
+    #[test]
+    fn detail_keys_are_kept() {
+        for key in [
+            "phone",
+            "contact:phone",
+            "website",
+            "contact:website",
+            "email",
+            "contact:email",
+            "opening_hours",
+            "brand",
+            "brand:wikidata",
+            "brand:wikipedia",
+            "operator",
+            "wikidata",
+            "wikipedia",
+            "cuisine",
+            "wheelchair",
+            "takeaway",
+            "delivery",
+            "drive_through",
+            "outdoor_seating",
+            "internet_access",
+            "air_conditioning",
+            "smoking",
+            "capacity",
+            "rooms",
+            "stars",
+            "image",
+            "website:menu",
+            "ref",
+            "check_date",
+            "survey:date",
+            "level",
+            "addr:unit",
+            "addr:suite",
+            "dogs",
+            "reservation",
+            "atm",
+            "payment:cash",
+            "payment:credit_cards",
+            "diet:vegan",
+            "diet:gluten_free",
+        ] {
+            assert!(is_relevant_key(key), "{key} must be kept");
+        }
+    }
+
+    #[test]
+    fn detail_keys_that_were_declined_are_dropped() {
+        for key in [
+            "contact:facebook",
+            "contact:instagram",
+            "contact:pinterest",
+            "operator:wikidata",
+            "description",
+            "fax",
+            "socket:type2",
+            "socket:chademo",
+            "fuel:diesel",
+            "fuel:octane_95",
+            "toilets",
+            "toilets:wheelchair",
+            "changing_table",
+            "heritage",
+            "heritage:operator",
+            "heritage:ref",
+            "self_service",
+            "indoor_seating",
+            "organic",
+            "seasonal",
+            "access",
+            "opening_date",
+            "start_date",
+            "beds",
+            "wheelchair:description",
+            "internet_access:fee",
+            "payment",
+            "diet",
+        ] {
+            assert!(!is_relevant_key(key), "{key} must be dropped");
+        }
+        // `emergency` stays a classification key (a POI's `osm_key` is
+        // `emergency`), but it is not a detail field on `Place`.
+        assert!(is_relevant_key("emergency"));
+    }
+
+    #[test]
+    fn detail_values_are_extracted() {
+        let t = tags(&[
+            ("name", "Kunstmuseum"),
+            ("amenity", "cafe"),
+            ("contact:phone", " +423 235 03 00 "),
+            ("website", "https://example.li"),
+            ("contact:email", "info@example.li"),
+            ("website:menu", "https://example.li/menu"),
+            ("brand:wikidata", "Q677275"),
+            ("brand:wikipedia", "en:Kunstmuseum"),
+            ("addr:suite", "Suite 4"),
+            ("survey:date", "2026-11-02"),
+            ("payment:cash", "yes"),
+            ("payment:credit_cards", "no"),
+            ("diet:vegan", "only"),
+            ("diet:vegetarian", "yes"),
+        ]);
+        // First present wins, and the value is trimmed.
+        assert_eq!(
+            t.first(&["phone", "contact:phone"]).as_deref(),
+            Some("+423 235 03 00")
+        );
+        assert_eq!(
+            t.first(&["website", "contact:website"]).as_deref(),
+            Some("https://example.li")
+        );
+        assert_eq!(
+            t.first(&["email", "contact:email"]).as_deref(),
+            Some("info@example.li")
+        );
+        assert_eq!(
+            t.first(&["check_date", "survey:date"]).as_deref(),
+            Some("2026-11-02")
+        );
+        assert_eq!(
+            t.first(&["addr:unit", "addr:suite"]).as_deref(),
+            Some("Suite 4")
+        );
+        assert_eq!(t.first(&["fax", "nope"]), None);
+        let payment = t.prefixed("payment:");
+        assert_eq!(payment.len(), 2);
+        assert_eq!(payment.get("cash").map(String::as_str), Some("yes"));
+        assert_eq!(payment.get("credit_cards").map(String::as_str), Some("no"));
+        assert_eq!(t.prefixed("diet:").len(), 2);
+        // The declined keys never even reach `Tags`.
+        assert!(t.prefixed("toilets:").is_empty());
+        assert!(!t.has("payment"));
+    }
+
+    #[test]
+    fn a_plain_phone_tag_wins_over_contact_phone() {
+        let t = tags(&[("phone", "+1 555 0100"), ("contact:phone", "+1 555 0199")]);
+        assert_eq!(
+            t.first(&["phone", "contact:phone"]).as_deref(),
+            Some("+1 555 0100")
+        );
+        // An empty value falls through to the next key.
+        let t = tags(&[("phone", ""), ("contact:phone", "+1 555 0199")]);
+        assert_eq!(
+            t.first(&["phone", "contact:phone"]).as_deref(),
+            Some("+1 555 0199")
+        );
     }
 }

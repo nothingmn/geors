@@ -26,7 +26,9 @@ use crate::geom::{BBox, LonLat, from_e7, to_e7};
 use crate::layer::Layer;
 
 /// Bump whenever the layout of any partition file changes.
-pub const FORMAT_VERSION: u32 = 8;
+/// 9: `docs.bin` records carry the contact and detail tags (phone, website,
+/// opening hours, brand, `payment:*`, `diet:*`, ...).
+pub const FORMAT_VERSION: u32 = 9;
 
 pub const META_FILE: &str = "meta.json";
 pub const PLACES_FILE: &str = "places.bin";

@@ -31,6 +31,7 @@ fn place(id: i64, layer: Layer, name: Option<&str>, lon: f64, lat: f64) -> Place
         polygons: Vec::new(),
         merged_ids: Vec::new(),
         nominatim_id: None,
+        ..Place::default()
     }
 }
 
@@ -125,6 +126,58 @@ fn text_search_ranks_city_first() {
         })[0],
         "Kunstmuseum"
     );
+}
+
+#[test]
+fn brand_and_alt_names_are_searchable_but_not_displayed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut chain = place(1, Layer::Poi, Some("Coffee House"), 9.5209, 47.1410);
+    chain.brand = Some("Starbucks".into());
+    let mut plain = place(2, Layer::Poi, Some("Tea Room"), 9.5309, 47.1510);
+    plain.alt_names = vec!["Kaffeehaus".into()];
+    let admins = vec![AdminUnit {
+        layer: Layer::Country,
+        name: "Liechtenstein".into(),
+        names: Default::default(),
+    }];
+    write_partition_from_places(
+        dir.path(),
+        "li",
+        Some("Liechtenstein".into()),
+        "test",
+        &[chain, plain],
+        admins,
+    )
+    .unwrap();
+    let engine = Engine::open(dir.path(), &[], EngineConfig::default()).unwrap();
+
+    // Found by the brand, returned under its own name.
+    let hits = engine
+        .search(&SearchRequest {
+            query: Some("starbucks".into()),
+            limit: 10,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].place.name.as_deref(), Some("Coffee House"));
+    assert_eq!(hits[0].place.brand.as_deref(), Some("Starbucks"));
+    // A chain is also found while typing the brand.
+    assert_eq!(
+        search(&engine, |r| r.query = Some("starb".into())),
+        vec!["Coffee House"]
+    );
+    // Alternative names stay searchable, and stay out of the name field.
+    let hits = engine
+        .search(&SearchRequest {
+            query: Some("kaffeehaus".into()),
+            limit: 10,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].place.name.as_deref(), Some("Tea Room"));
+    assert_eq!(hits[0].place.alt_names, vec!["Kaffeehaus"]);
 }
 
 #[test]
