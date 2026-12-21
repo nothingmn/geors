@@ -1,0 +1,40 @@
+{
+  "results": [
+    {
+      "formatted_address": "510 West Georgia Street, Vancouver, BC V6B 1Z6, Canada",
+      "housenumber": "510",
+      "street": "West Georgia Street",
+      "city": "Vancouver",
+      "county": "Metro Vancouver Regional District",
+      "state": "British Columbia",
+      "postcode": "V6B 1Z6",
+      "country": "Canada",
+      "country_code": "ca",
+      "lat": 49.2827912,
+      "lon": -123.1180421,
+      "type": "house",
+      "importance": 0.1,
+      "score": 41.7328,
+      "osm_type": "N",
+      "osm_id": 42971434
+    },
+    {
+      "formatted_address": "West Georgia Street, Vancouver, BC, Canada",
+      "housenumber": null,
+      "street": "West Georgia Street",
+      "city": "Vancouver",
+      "county": "Metro Vancouver Regional District",
+      "state": "British Columbia",
+      "postcode": "V6B",
+      "country": "Canada",
+      "country_code": "ca",
+      "lat": 49.2826104,
+      "lon": -123.1183412,
+      "type": "street",
+      "importance": 0.25,
+      "score": 12.9417,
+      "osm_type": "W",
+      "osm_id": 118665511
+    }
+  ]
+}

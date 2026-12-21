@@ -1,0 +1,50 @@
+{
+  "results": [
+    {
+      "ok": true,
+      "result": {
+        "results": [
+          {
+            "formatted_address": "510 West Georgia Street, Vancouver, BC V6B 1Z6, Canada",
+            "housenumber": "510",
+            "street": "West Georgia Street",
+            "city": "Vancouver",
+            "county": "Metro Vancouver Regional District",
+            "state": "British Columbia",
+            "postcode": "V6B 1Z6",
+            "country": "Canada",
+            "country_code": "ca",
+            "lat": 49.2827912,
+            "lon": -123.1180421,
+            "type": "house",
+            "importance": 0.1,
+            "score": 41.7328,
+            "osm_type": "N",
+            "osm_id": 42971434
+          }
+        ]
+      }
+    },
+    {
+      "ok": true,
+      "result": {
+        "place": {
+          "osm_type": "N",
+          "osm_id": 1877362233,
+          "name": "Caffè Artigiano",
+          "category": "amenity:cafe",
+          "lat": 49.2828402,
+          "lon": -123.1209111,
+          "open_now": true
+        }
+      }
+    },
+    {
+      "ok": false,
+      "error": {
+        "code": "not_found",
+        "message": "detail: unknown place N1"
+      }
+    }
+  ]
+}

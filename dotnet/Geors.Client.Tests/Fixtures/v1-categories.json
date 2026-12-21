@@ -1,0 +1,7 @@
+{
+  "categories": [
+    { "term": "coffee", "filters": ["amenity:cafe"], "description": "Cafés and coffee shops" },
+    { "term": "drug store", "filters": ["amenity:pharmacy"], "description": null },
+    { "term": "pharmacy", "filters": ["amenity:pharmacy"] }
+  ]
+}

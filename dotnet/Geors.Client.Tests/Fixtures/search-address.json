@@ -1,0 +1,50 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "geometry": { "type": "Point", "coordinates": [-123.1180421, 49.2827912] },
+      "properties": {
+        "city": "Vancouver",
+        "country": "Canada",
+        "countrycode": "CA",
+        "county": "Metro Vancouver Regional District",
+        "extent": [-123.1181042, 49.2827501, -123.1179801, 49.2828324],
+        "housenumber": "510",
+        "importance": 0.1,
+        "name": "510 West Georgia Street",
+        "osm_id": 42971434,
+        "osm_key": "addr",
+        "osm_type": "N",
+        "osm_value": "housenumber",
+        "postcode": "V6B 1Z6",
+        "score": 41.7328,
+        "state": "British Columbia",
+        "street": "West Georgia Street",
+        "type": "house"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": { "type": "Point", "coordinates": [-123.1183412, 49.2826104] },
+      "properties": {
+        "city": "Vancouver",
+        "country": "Canada",
+        "countrycode": "CA",
+        "county": "Metro Vancouver Regional District",
+        "extent": [-123.1290011, 49.2778103, -123.1084203, 49.2871902],
+        "importance": 0.25,
+        "name": "West Georgia Street",
+        "osm_id": 118665511,
+        "osm_key": "highway",
+        "osm_type": "W",
+        "osm_value": "primary",
+        "postcode": "V6B",
+        "score": 12.9417,
+        "state": "British Columbia",
+        "street": "West Georgia Street",
+        "type": "street"
+      }
+    }
+  ]
+}

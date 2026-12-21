@@ -1,0 +1,19 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "geometry": { "type": "Point", "coordinates": [-123.1, 49.2] },
+      "properties": {
+        "countrycode": "CA",
+        "importance": 0.2,
+        "osm_id": 1,
+        "osm_key": "amenity",
+        "osm_type": "N",
+        "osm_value": "bench",
+        "score": 1.0,
+        "type": "poi"
+      }
+    }
+  ]
+}

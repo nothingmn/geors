@@ -67,6 +67,10 @@ internal static class GeorsHttp
         HttpRequestMessage request,
         CancellationToken cancellationToken)
     {
+        // Fail on an already-cancelled token here rather than relying on the transport to notice: a
+        // custom handler (or a buffered response) can otherwise return a body for a cancelled call.
+        cancellationToken.ThrowIfCancellationRequested();
+
         var client = httpClientFactory.CreateClient(httpClientName);
         using var response = await client
             .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)

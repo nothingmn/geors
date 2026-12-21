@@ -1,0 +1,53 @@
+{
+  "status": "ok",
+  "version": "0.1.0",
+  "generation": "1797891247.418332091",
+  "loaded_unix": 1797891302,
+  "partitions": [
+    {
+      "partition": "ca",
+      "country_code": "ca",
+      "country_name": "Canada",
+      "places": 12874311,
+      "layers": {
+        "city": 5210,
+        "county": 293,
+        "district": 1184,
+        "house": 8140223,
+        "locality": 41120,
+        "poi": 4210884,
+        "state": 13,
+        "street": 471204,
+        "country": 1
+      },
+      "bbox": [-141.0027, 41.6751, -52.6194, 83.1139],
+      "source": "/data/.base/geofabrik:north-america-canada.osm.pbf",
+      "created_unix": 1797891180
+    }
+  ],
+  "sources": [
+    {
+      "name": "canada",
+      "location": "https://download.geofabrik.de/north-america/canada-latest.osm.pbf",
+      "format": "pbf",
+      "diffs": true,
+      "importance": "/data/.importance/wikimedia-importance.csv.gz",
+      "state": {
+        "version": {
+          "sequence": 4127,
+          "timestamp": "2026-12-12T21:21:05Z",
+          "md5": "4f1c0a2de5c7b1f0e2a7c39d1b6f8e04"
+        },
+        "partitions": ["ca"],
+        "imported_at": 1797891180,
+        "checked_at": 1797891290,
+        "base": "/data/.base/canada.osm.pbf",
+        "replication": {
+          "base_url": "https://download.geofabrik.de/north-america/canada-updates",
+          "sequence": 4127,
+          "timestamp": 1797876000
+        }
+      }
+    }
+  ]
+}

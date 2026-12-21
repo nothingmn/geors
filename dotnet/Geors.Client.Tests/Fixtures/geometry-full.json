@@ -1,0 +1,67 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [-123.12, 49.28],
+            [-123.11, 49.28],
+            [-123.11, 49.29],
+            [-123.12, 49.29],
+            [-123.12, 49.28]
+          ],
+          [
+            [-123.118, 49.283],
+            [-123.117, 49.283],
+            [-123.117, 49.284],
+            [-123.118, 49.284],
+            [-123.118, 49.283]
+          ]
+        ]
+      },
+      "properties": {
+        "center": [-123.113952, 49.2608724],
+        "countrycode": "CA",
+        "importance": 0.55,
+        "name": "Vancouver",
+        "osm_id": 1852574,
+        "osm_key": "place",
+        "osm_type": "R",
+        "osm_value": "city",
+        "score": 0.0,
+        "type": "city"
+      }
+    },
+    {
+      "type": "Feature",
+      "geometry": {
+        "type": "MultiLineString",
+        "coordinates": [
+          [
+            [-123.13, 49.28],
+            [-123.12, 49.28]
+          ],
+          [
+            [-123.15, 49.27],
+            [-123.14, 49.27]
+          ]
+        ]
+      },
+      "properties": {
+        "center": [-123.1183412, 49.2826104],
+        "countrycode": "CA",
+        "importance": 0.25,
+        "name": "West Georgia Street",
+        "osm_id": 118665511,
+        "osm_key": "highway",
+        "osm_type": "W",
+        "osm_value": "primary",
+        "score": 1.0,
+        "type": "street"
+      }
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "regions": [
+    { "layer": "city", "name": "Vancouver", "country_code": "ca" },
+    { "layer": "county", "name": "Metro Vancouver Regional District", "country_code": "ca" },
+    { "layer": "state", "name": "British Columbia", "country_code": "ca" },
+    { "layer": "country", "name": "Canada", "country_code": "ca" }
+  ]
+}
