@@ -160,6 +160,11 @@ in sync: geors.toml
 in sync: update.sh
 ```
 
+**Expect the `NOTE` line on a documentation-only commit — it is not drift.** Measured straight after
+this runbook was committed (`bf12999`, playbooks only): `served=03a48f5e80b1…` against
+`tip=bf12999f2b62…` printed the `NOTE`, and the three files still answered `in sync`. The `NOTE` says
+the two HEADs differ; the three `in sync` lines are what say whether a deploy file is missing.
+
 ## When the weekly smoke fails — the one line to remember
 
 **A smoke failure after a successful import means the composed service, not the data. Read
