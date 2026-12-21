@@ -1,0 +1,38 @@
+[package]
+name = "geors-sidecar"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Composed API sidecar for the geors geocoder: the raw geors routes plus the /v1 surface"
+
+[[bin]]
+name = "geors-sidecar"
+path = "src/main.rs"
+
+[dependencies]
+# The engine, linked as a library: same process, same index, no HTTP hop.
+geors = { path = "../../../crates/geors", features = ["geojson"] }
+
+arc-swap = "1.9.2"
+axum = "0.8.9"
+base64 = "0.22.1"
+chrono = { version = "0.4.42", default-features = false, features = ["clock", "std"] }
+chrono-tz = "0.10.4"
+form_urlencoded = "1.2.2"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+serde_urlencoded = "0.7.1"
+thiserror = "2.0.21"
+tokio = { version = "1.53.2", features = ["full"] }
+toml = "1.1.8"
+tower-http = { version = "0.7.1", features = ["trace", "cors"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+[dev-dependencies]
+geors-core = { path = "../../../crates/geors-core" }
+geors-index = { path = "../../../crates/geors-index" }
+http-body-util = "0.1.3"
+tempfile = "3.27.0"
+tower = { version = "0.5.3", features = ["util"] }

@@ -1646,3 +1646,522 @@ def search(**params):
   (`README.md:107-123`), not measured on 10.0.0.242.
 - `/contains` first-call cost (seconds) is upstream's figure for Germany (`docs/api.md:119-120`);
   not measured here for `ca`/`us`.
+
+---
+
+## 17. The sidecar's `/v1` surface — implemented
+
+Everything in §0–§16 is the **geors engine's** API. This section is the second service
+beside it: `geors-sidecar`, at **`http://10.0.0.242:2323`**, which imports the engine as a
+Rust library (same process, same memory-mapped index — no HTTP hop) and publishes two
+surfaces over it:
+
+- the **raw geors routes** of §1–§15, at the same paths and with the same GeoJSON;
+- the **composed `/v1` routes** below: plain JSON, shaped for a consumer rather than for a
+  GeoJSON parser, adding the seven features listed in `06-wrapper-design.md`.
+
+**Provenance.** Written against the implementation on branch `feat/sidecar`
+(`sidecar/crates/geors-sidecar/`), 2026-12-21. The behaviour described here is exercised by
+`sidecar/crates/geors-sidecar/tests/api.rs`, which runs the whole surface against a real
+partition built with `geors_index::write_partition_from_places` (the helper geors' own
+integration tests use) — not against a mock. The examples marked *(observed)* were captured
+from the built image; the rest are composed from the code and the fixtures, because no
+partition has been imported yet (§17.18).
+
+### 17.1 Operational facts
+
+| Fact | Value |
+|---|---|
+| Base URL | **`http://10.0.0.242:2323`** (the geors engine itself stays on `:2322`) |
+| Transport | Plain HTTP/1.1, axum + hyper. No TLS, no HTTP/2, no compression. |
+| Authentication | None. |
+| CORS | Permissive, as geors has it. |
+| Image | `geors-sidecar:local`, multi-stage: `rust:1-slim-bookworm` → `gcr.io/distroless/cc-debian12:nonroot` (`sidecar/Dockerfile`). No shell, no tzdata (the timezone database is compiled in). |
+| Data | `/data`, mounted **read-only**. The service never writes to it. |
+| Reload | Polls `/data/GENERATION` every 5 s and swaps in a new import without a restart (`src/state.rs`, `AppState::refresh`). |
+| Readiness | Before a partition is loaded, `/v1` answers **503** and `/status` answers `"status": "no_data"`. The process starts anyway and retries, so it does not crash-loop behind a running import. |
+| Metrics | `GET /metrics`, Prometheus text; the geors metric names plus `v1_*` endpoint labels (`src/metrics.rs`). |
+
+### 17.2 Conventions
+
+- **Plain JSON, not GeoJSON.** Every `/v1` response is an object or an array of objects, at
+  the top level, with coordinates as `lat` and `lon` numbers.
+- **Every field is present.** Absent OSM values are `null`, not omitted — one struct binds,
+  and "missing" is never confused with "empty".
+- **Errors**: `{"error": {"code": "...", "message": "..."}}`, with the code and status:
+
+| Status | `code` | Meaning |
+|---|---|---|
+| 400 | `bad_request` | The request was wrong: a missing or malformed parameter, an unknown category, a bad cursor, a country with no partition. |
+| 404 | `not_found` | The place named does not exist in the loaded data. |
+| 502 | `upstream_error` | The index could not answer. Retry once; changing parameters will not help. |
+| 503 | `busy` | No data is loaded yet, or the query queue is closed. |
+
+- **Unknown parameters are ignored**, as in geors (§1.3): the parameter structs are plain
+  `serde::Deserialize` without `deny_unknown_fields`.
+- **A parameter of the wrong type** (`limit=abc`) is a 400 whose message is the
+  deserializer's.
+- **Booleans** are `true` / `false`; **numbers** may be sent as strings in `POST /v1/batch`
+  (`"5"` and `5` both work), because both routes run through the same parser.
+- **Rounding**: `distance_m` to 1 decimal, `importance` to 3, `score` to 4 — the same
+  precision the GeoJSON routes use (`crates/geors/src/geojson.rs:36-38`). Coordinates are
+  not rounded.
+- **Sorting**: `distance_m` ascending wherever a point is given, with OSM type and OSM id as
+  the tie-break, so paging is stable.
+
+### 17.3 The place object
+
+Every `/v1` route that returns places returns this (`src/place.rs`, `ApiPlace`):
+
+```json
+{
+  "osm_type": "N", "osm_id": 123456, "name": "Example Pharmacy",
+  "category": "amenity:pharmacy",
+  "address": {"housenumber": "12", "street": "Main St", "unit": null, "city": "Burnaby",
+              "county": "Greater Vancouver", "state": "British Columbia", "postcode": "V5H",
+              "country": "Canada", "country_code": "ca"},
+  "lat": 49.2827, "lon": -123.1207, "distance_m": 213.4,
+  "phone": "+1 604 555 0100", "website": "https://example.invalid", "email": null,
+  "opening_hours": "Mo-Fr 09:00-18:00", "open_now": true,
+  "brand": "ExampleChain", "brand_wikidata": null, "brand_wikipedia": null, "operator": null,
+  "wheelchair": "yes", "takeaway": null, "delivery": null, "drive_through": null,
+  "outdoor_seating": null, "internet_access": null, "air_conditioning": null, "smoking": null,
+  "capacity": null, "rooms": null, "stars": null, "image": null, "website_menu": null,
+  "ref": null, "check_date": "2026-05-01", "level": null, "payment": null, "diet": null,
+  "dogs": null, "reservation": null, "atm": null, "cuisine": "coffee_shop",
+  "wikidata": null, "wikipedia": null
+}
+```
+
+| Field | Type | From |
+|---|---|---|
+| `osm_type` | `"N"` / `"W"` / `"R"` | the place's OSM element type |
+| `osm_id` | integer | OSM id (`/v1/place` takes it back) |
+| `name` | string \| null | `name` (the default name; `/v1` has no `lang` parameter) |
+| `category` | `"key:value"` | `osm_key` + `osm_value` — the raw OSM classification, so `amenity:pharmacy`, `shop:supermarket`, `highway:residential` |
+| `address` | object | `housenumber`, `street` and `postcode` from the place; `city`, `county`, `state`, `country` from the administrative parents the engine resolves; `unit` from `addr:unit`; `country_code` lowercase |
+| `lat`, `lon` | number | the place centre |
+| `distance_m` | number \| null | metres from the query point (1 decimal); `null` when the query had no point — `/v1/place`, and `/v1/search/within` with a `bbox` |
+| `phone` … `wikipedia` | string \| null | the 33 retained detail tags of §10.2, unchanged |
+| `payment`, `diet` | object \| null | `{suffix: value}` maps; `null` when the place has none (rather than `{}`) |
+| `open_now` | `true` / `false` / `null` | §17.13 |
+
+`distance_m` is the engine's distance to the place (line geometry for streets and rivers);
+for `/v1/corridor` it is the distance to the **route**.
+
+There is no `status` field: the wrapper design's example wrote
+`"status": "open_now is true|false|null (...)"` as a description of `open_now`, not as a
+second field. `open_now` is the tri-state. (Recorded in `06-wrapper-design.md`.)
+
+### 17.4 `GET /v1/categories`
+
+The terms this service understands and the OSM tag filters each one expands to. No
+parameters.
+
+```json
+{"count": 114,
+ "categories": [
+   {"term": "accountant", "tags": ["office:accountant"], "aliases": ["accounting", "cpa"]},
+   {"term": "pharmacy", "tags": ["amenity:pharmacy", "healthcare:pharmacy"],
+    "aliases": ["drug store", "drugstore", "chemist", "apothecary", "dispensary"]}
+ ]}
+```
+
+*(observed: `count` 114 from the built image; the entries above are trimmed from it.)*
+
+114 terms: health, food and drink, retail, money and services, fuel and vehicles, lodging,
+education and civic, leisure and culture, transport, everyday. The map lives in
+`sidecar/crates/geors-sidecar/categories.toml` and is compiled in; edit it and rebuild, or
+point `GEORS_CATEGORIES_FILE` at another file at startup (§17.14).
+
+### 17.5 `GET /v1/nearby` — everything of a category inside a radius
+
+| Parameter | Type | Default | Notes |
+|---|---|---|---|
+| `lat`, `lon` | number | **required** | range-checked by the engine |
+| `radius` | number | 1000 | metres, **at most 5000**; a larger value is a 400 |
+| `category` | string | — | a term from `/v1/categories`, or an `osm_tag` filter (`amenity:pharmacy`, `!amenity:parking`). **Omitted**: points of interest of every kind |
+| `open_now` | bool | `false` | `true` keeps only places evaluated open |
+| `limit` | integer | 20 | at most 100 |
+| `page` | string | — | `next_cursor` from the previous response |
+
+Response:
+
+```json
+{"results": [ {"..." : "place objects, distance_m ascending"} ],
+ "next_cursor": "MS4wOzIxMy40O047MTIzNDU2OzUwMC4w",
+ "total_returned": 20}
+```
+
+- With no `category`, the answer is "what is around me": **points of interest only**
+  (`layer=poi`), because unnamed houses and street segments are not what the question means.
+  With a category, the tag filter does the work and every layer is considered.
+- The radius is a hard filter: nothing outside it is returned.
+- `open_now=true` filters **before** paging, so a page holds only open places and the cursor
+  still advances past the closed ones.
+- Paging (§17.15) is a distance window: the query draws up to 500 candidates, drops what the
+  cursor has seen, and returns the next `limit`.
+
+### 17.6 `GET /v1/nearest` — the nearest N of a chain or category
+
+geors' `/nearest` takes no text and `/search` with text is relevance-ranked, so "the nearest
+three Starbucks" is neither. This route walks a radius ladder — 250 m, 500 m, 1 km, 2 km,
+5 km, 10 km, 20 km, 50 km — stops at the first rung that yields enough results, and reports
+which rung it used.
+
+| Parameter | Type | Default | Notes |
+|---|---|---|---|
+| `lat`, `lon` | number | **required** | |
+| `of` | string | **required** | a brand ("Starbucks") or a category term ("pharmacy") |
+| `kind` | string | `any` | `brand`, `category`, or `any` |
+| `count` | integer | 3 | at most 20 |
+| `max_radius` | number | 20000 | metres; the ladder ends here |
+| `open_now` | bool | `false` | keeps only places evaluated open, and **keeps climbing** the ladder until `count` of them are found |
+
+Response: `{"results": [place...], "radius_used_m": 500.0}`.
+
+- `kind=category` resolves `of` through the category map and uses the engine's exact
+  k-nearest query with a tag filter; an unknown term is a **400**.
+- `kind=brand`, and `kind=any` when the term is not in the category map, are text searches
+  biased to the point (`Search::text(of).near(point).radius_m(r)`), sorted by distance
+  afterwards. A brand match is therefore approximate in the way §11.5 describes: it is the
+  engine's text ranking, filtered to the radius.
+- `radius_used_m` is the rung the answer came from — "3 within 500 m" and "3 within 20 km" are
+  different answers, and the caller can tell them apart. When nothing is found it is
+  `max_radius`.
+
+### 17.7 `GET /v1/geocode` — text to an address
+
+| Parameter | Type | Default | Notes |
+|---|---|---|---|
+| `q` | string | **required** | free text, search-as-you-type |
+| `country` | string | — | ISO 3166-1 alpha-2, any case. A hard filter; an unloaded country is a 400 |
+| `near_lat`, `near_lon` | number | — | both or neither; biases ranking toward the point without excluding anything |
+| `limit` | integer | 1 | at most 20 |
+
+```json
+{"results": [
+  {"formatted_address": "12 Main St, Burnaby, British Columbia, V5H, Canada",
+   "housenumber": "12", "street": "Main St", "city": "Burnaby", "county": "Greater Vancouver",
+   "state": "British Columbia", "postcode": "V5H", "country": "Canada", "country_code": "ca",
+   "lat": 49.2827, "lon": -123.1207, "type": "poi", "importance": 0.42, "score": 21.87,
+   "osm_type": "N", "osm_id": 123456}
+]}
+```
+
+- `type` is the engine's layer (`house`, `poi`, `street`, `locality`, `city`, `county`,
+  `state`, `country`), not the OSM tag.
+- `formatted_address` is composed from the parts that exist, comma-joined, skipping gaps; it
+  is a convenience, not a postal address. `score` and `importance` are unchanged from §11.4 —
+  read them, do not invent thresholds.
+
+### 17.8 `GET /v1/reverse` — the address at a point, plus what is around it
+
+| Parameter | Type | Default | Notes |
+|---|---|---|---|
+| `lat`, `lon` | number | **required** | |
+| `radius` | number | 1000 | metres, at most 50000 |
+
+```json
+{"address": {"housenumber": "12", "street": "Main St", "unit": null, "city": "Vancouver",
+             "county": "Greater Vancouver", "state": "British Columbia", "postcode": "V5H",
+             "country": "Canada", "country_code": "ca"},
+ "places": [ {"..." : "place objects, nearest first"} ]}
+```
+
+- `address` is the structured address of the **nearest** result; `null` when nothing is within
+  the radius (an open field, the ocean).
+- `places` is the same query's results as place objects — up to 10 (`GEORS_REVERSE_LIMIT`).
+  It is one engine call, not two: the address is the first row of the list.
+
+### 17.9 `GET /v1/place/{osm_type}/{osm_id}`
+
+`osm_type` is `N`, `W` or `R` (case-insensitive; `node`, `way`, `relation` are accepted too).
+Returns `{"place": {...}}`, with `distance_m: null`.
+
+- Unknown id → **404** `not_found`.
+- Unparseable type → **400**, and the message names the expected values.
+- This is the "business card" route: the whole contact and detail tag set, plus `open_now`.
+
+### 17.10 `GET /v1/regions`
+
+| Parameter | Type | Notes |
+|---|---|---|
+| `lat`, `lon` | number | required |
+
+```json
+{"regions": [{"layer": "city", "name": "Vancouver", "country_code": "ca"},
+             {"layer": "county", "name": "Greater Vancouver", "country_code": "ca"},
+             {"layer": "state", "name": "British Columbia", "country_code": "ca"},
+             {"layer": "country", "name": "Canada", "country_code": "ca"}]}
+```
+
+District → country, most specific first, from the areas whose polygons contain the point
+(the engine's `/contains`). **An empty list is a normal answer**: area polygons come from the
+import, and a partition imported without boundary relations has none. It is not an error and
+does not mean the point is nowhere.
+
+### 17.11 `GET /v1/search/within` — the province/state restriction
+
+| Parameter | Type | Default | Notes |
+|---|---|---|---|
+| `q` | string | — | free text. One of `q`, `category` is required; both may be given |
+| `category` | string | — | a term or an `osm_tag` filter, applied together with `q` |
+| `state` | string | — | `BC`, `British Columbia`, `Washington`: name or code, resolved through the table in §17.13. Applied as a filter on each result's `state` |
+| `country` | string | — | ISO alpha-2, a hard filter inside the engine |
+| `lat`, `lon` | number | — | with `radius`, the search area |
+| `radius` | number | 2000 | metres, at most 50000; requires `lat`/`lon` |
+| `bbox` | string | — | `min_lon,min_lat,max_lon,max_lat` — the alternative to a point |
+| `open_now` | bool | `false` | |
+| `limit` | integer | 20 | at most 100 |
+| `page` | string | — | |
+
+Response: `{"results": [place...], "next_cursor": "..."}`.
+
+- With a point, results are ordered by distance and carry `distance_m`; with only a `bbox`,
+  they are ordered by importance and `distance_m` is `null`. Paging follows that order.
+- The state filter is a post-filter over the candidate window (§17.15), because the engine has
+  no `state` filter. `state=Alberta` over Vancouver data returns an empty list, not an error.
+- `state` and `country` are independent: `country=ca&state=BC` is the precise form,
+  `state=BC` alone resolves the spelling and leaves the country to the data.
+
+### 17.12 `POST /v1/batch`
+
+```json
+{"requests": [
+  {"op": "geocode",  "params": {"q": "12 Main St Burnaby"}},
+  {"op": "detail",   "params": {"osm_type": "N", "osm_id": 123456}},
+  {"op": "nearby",   "params": {"lat": 49.2827, "lon": -123.1207, "radius": 500, "category": "coffee"}},
+  {"op": "reverse",  "params": {"lat": 49.2827, "lon": -123.1207}}
+]}
+```
+
+```json
+{"results": [
+  {"ok": true,  "result": {"results": [ {"..." : "geocode result"} ]}},
+  {"ok": true,  "result": {"place": {"..." : "place"}}},
+  {"ok": true,  "result": {"results": [ {"..." : "place"} ], "next_cursor": null, "total_returned": 3}},
+  {"ok": false, "error": {"code": "bad_request", "message": "'lat' and 'lon' are required"}}
+]}
+```
+
+- **Ops**: `geocode`, `reverse`, `detail`, `nearby`. Anything else is a per-item error, not a
+  failed batch.
+- **At most 50 items** (400 above that, or an empty list).
+- **Results are in request order**, each with `ok: true|false`; one item's failure never fails
+  another. A 400/404/502 from the matching `GET` route becomes that item's
+  `error.code`/`error.message`.
+- **Bounded concurrency**: at most 8 engine calls in flight at once (`GEORS_BATCH_CONCURRENCY`),
+  enforced by a shared permit gate, so a 50-item batch queues rather than swamping the index.
+- `params` are the matching `GET`'s query parameters as JSON; strings, numbers and booleans
+  are all accepted. A parameter that is an object is a 400 for that item.
+
+### 17.13 Open-now: `opening_hours`, timezones and the tri-state
+
+`open_now` is `true` (open by the parsed schedule at the place's local time), `false` (closed
+by it), or `null` (**hours absent, hours unparseable, or the place's timezone unknown**).
+`null` is never treated as open, and never as closed.
+
+**The parser** (`sidecar/crates/geors-sidecar/src/hours.rs`) covers the forms that dominate
+OSM shop and service data:
+
+| Covered | Example |
+|---|---|
+| Weekday selectors, ranges, lists, wrapping ranges | `Mo-Fr 09:00-17:00`, `Mo,We,Fr 09:00-12:00,13:00-18:00`, `Sa-Mo 22:00-02:00` |
+| Time lists | `Mo-Fr 08:00-12:00,13:00-17:00` |
+| `24/7`, `off`, `closed` | `24/7`, `Su off`, `24/7; PH off` |
+| Several rules, later wins | `Mo-Fr 09:00-17:00; Sa 09:00-13:00; Su off` |
+| Intervals past midnight | `Fr,Sa 18:00-02:00`, `Sa 20:00-26:00` |
+| Calendar dates and ranges | `Dec 25 off`, `Dec 25 10:00-14:00`, `Dec 24-26 off`, `Dec 25-Jan 01 off` |
+| A weekday with no time = all day; a date with no time = closed | `Mo-Sa`, `Dec 25` |
+| `PH` (public holidays), quoted comments, `A \|\| B` fallbacks | `Mo-Fr 09:00-17:00; PH off`, `Mo-Fr 09:00-17:00 "by appointment"` |
+
+**Not covered**, and therefore `null`: `sunrise`/`sunset`, open-ended times (`09:00+`),
+`week 1-5/2`, `easter`, month-only selectors (`Jun-Aug`), free text. A value that mixes
+covered and uncovered syntax is `null` as a whole — dropping the unreadable part could turn a
+closed place into an open one, which is the one error this field must not make.
+
+**`PH` is parsed and ignored.** The service holds no public-holiday calendar, so it cannot
+know whether a `PH` selector applies today. Ignoring it leaves ordinary days exactly right and
+holiday overrides unsaid; a value whose only content is `PH` is `null`.
+
+**Timezones** (`src/regions.rs`): country code + state name → IANA zone, compiled in
+because the distroless image has no `/usr/share/zoneinfo`.
+
+- Canada and the United States by province/state — name or code (`BC` and `British Columbia`
+  are the same request) — plus Australia by state, and a country default for ~130 countries.
+- **Multi-zone states use their largest population's zone**: far-west Texas (El Paso) and the
+  Florida panhandle are an hour off, which is the documented cost of one zone per state.
+- An unknown country/state combination yields `null`, never a guessed offset.
+- A state name the table knows is trusted even when the country code does not resolve; the
+  name is the stronger signal.
+
+`/v1/search/within?state=` reuses the same table, so `state=BC` matches a result whose
+`address.state` is `British Columbia`.
+
+### 17.14 The category map
+
+`sidecar/crates/geors-sidecar/categories.toml`: TOML, `[categories]` term → list of `osm_tag`
+filters, `[aliases]` phrase → term. Photon's grammar, so a leading `!` excludes
+(`!amenity:parking`) and a bare key or bare value works (`shop`, `:cafe`).
+
+```toml
+[categories]
+pharmacy = ["amenity:pharmacy", "healthcare:pharmacy"]
+grocery  = ["shop:supermarket", "shop:grocery", "shop:greengrocer", "shop:farm"]
+
+[aliases]
+"drug store" = "pharmacy"
+"depanneur"  = "convenience_store"
+```
+
+- Lookup is case- and separator-insensitive: `Hardware Store`, `hardware store` and
+  `hardware_store` are the same term.
+- **A raw filter always works**: any value containing `:` (or starting with `!`) is passed to
+  the engine unchanged, so `category=amenity:pharmacy` needs no entry in the file. The map is a
+  convenience, not a gate.
+- An unknown term is a 400 that names the way out (use a term from `/v1/categories`, or an
+  `osm_tag` filter). The message does not list all 114 terms; `/v1/categories` does.
+- Add a term: edit the file, `cargo build`, redeploy — or set `GEORS_CATEGORIES_FILE` to an
+  alternative file, which is read at startup and validated (every filter must parse, every
+  alias must point at a term) with the offending term named on failure.
+
+### 17.15 Paging, and its one limit
+
+geors caps `limit` and has no `offset`, so a page cannot be "rows 20–40". Instead:
+
+1. each request draws up to **500 candidates** from the engine (`GEORS_PAGE_WINDOW`), nearest
+   first;
+2. the open-now and state filters are applied to those candidates;
+3. everything at or before the cursor — `(distance, osm_type, osm_id)`, compared as a total
+   order — is dropped;
+4. the next `limit` are returned, with `next_cursor` set when there may be more: because the
+   page was full, or because the window was full.
+
+**The consequence, stated plainly:** a result set larger than the window pages to the window
+and stops. Page 5 of a 2000-row `nearby` query returns rows 401–500 with `next_cursor: null`
+once the window is exhausted. Raise `GEORS_PAGE_WINDOW` if you page deeper than 500; the cost
+is one engine query returning more rows, not a memory blow-up.
+
+The cursor is opaque: base64url of a versioned record. It carries the sort key and the radius,
+so a follow-up request that omits `radius` looks at the same window. A malformed or invented
+cursor is a 400, never a different result set. Cursors do not expire, but they are only
+meaningful against the same data generation (`/status.generation`): after an import the same
+cursor may skip or repeat rows.
+
+### 17.16 The raw routes on this service
+
+`/search`, `/api`, `/reverse`, `/nearest`, `/lookup`, `/contains`, `/status` and `/metrics`
+are the routes of §1–§15, answered in-process by the same library calls
+(`sidecar/crates/geors-sidecar/src/raw.rs` mirrors `crates/geors-api/src/`). Same paths, same
+parameters, same defaults, same limits, same GeoJSON bodies, same feature properties — a
+client of the geors server needs only the port changed.
+
+Two differences, both deliberate:
+
+- **The error body** is the sidecar's `{"error": {"code", "message"}}` (with 400 and 502 where
+  geors answers 400 and 500), not geors' `{"error": "..."}`. Everything else about a failure —
+  which input causes it, the message text — is unchanged.
+- **`/status` always answers.** geors cannot start without data; this service can, so before
+  the first partition is loaded `/status` returns `200` with `"status": "no_data"` and
+  `"partitions": []` rather than a connection failure. Use it as the readiness probe.
+
+### 17.17 Limits and defaults
+
+| Route | `limit` | Radius | Notes |
+|---|---|---|---|
+| `/v1/nearby` | default 20, max 100 | default 1000 m, max 5000 m | window 500 |
+| `/v1/nearest` | `count` default 3, max 20 | `max_radius` default 20000 m | ladder from 250 m |
+| `/v1/geocode` | default 1, max 20 | — | `near_lat`/`near_lon` bias only |
+| `/v1/reverse` | fixed 10 (`GEORS_REVERSE_LIMIT`) | default 1000 m, max 50000 m | |
+| `/v1/place` | — | — | one place |
+| `/v1/regions` | — | — | all containing areas |
+| `/v1/search/within` | default 20, max 100 | default 2000 m, max 50000 m | window 500 |
+| `/v1/batch` | max 50 items | — | ≤8 calls in flight |
+| `/v1/corridor` | default 50, max 200 | `width` default 200 m, max 2000 m | ≤100 points, ≤120 samples |
+
+**The corridor's trade-off**: the route is sampled every `width` metres, one radius query per
+sample, capped at 120 samples (`GEORS_CORRIDOR_MAX_SAMPLES`). A route that needs more is
+scanned with a wider spacing than `width`, so places can be missed between samples on a very
+long corridor — a 10 km route with a 50 m width is searched coarsely. Raise the cap if that
+matters; each sample is one engine query.
+
+### 17.18 What was verified, and what was not
+
+**Verified by running it** (2026-12-21, branch `feat/sidecar`):
+
+- `cargo test` — **85 tests, all passing**: 65 unit tests (the `opening_hours` parser and its
+  tri-state, the timezone and state table, the category map, cursor encode/decode, distance and
+  sampling geometry, ordering, parameter policy, error mapping) and 20 handler-level tests that
+  run the real router against a real partition built by
+  `geors_index::write_partition_from_places` — every `/v1` route, the raw routes, paging to
+  exhaustion, the 404/400/503 shapes, batch ordering and per-item errors, corridor dedupe and
+  ordering, and a hot reload that picks up a rewritten `GENERATION`.
+- `cargo clippy --all-targets` — **clean**, no warnings.
+- `cargo fmt --check` — clean.
+- `docker build -f sidecar/Dockerfile .` — the release image builds
+  (`geors-sidecar:local`, distroless `cc-debian12:nonroot`), and the container **runs**: against
+  an empty read-only data directory it served `/status` → `{"status":"no_data",...}`,
+  `/v1/categories` → 114 terms, `/v1/nearby` → 503 `busy` with the message naming the import
+  command, and `/metrics` → `geors_partitions 0` with the build info line *(observed)*.
+
+**Not verified:**
+
+- **No real data.** No partition has been imported on 10.0.0.242 (`/home/robchartier/geo/data`
+  holds only `import/` — the `.osm.pbf` sources), and importing is out of scope for this
+  branch. So no `/v1` response against `ca`/`us` has been observed: result counts, ranking
+  quality and latency on the real index are unmeasured. The handler tests prove the wiring on a
+  synthetic partition, not the answer quality on real OSM data.
+- **`open_now` against real `opening_hours` text.** The parser is unit-tested on the forms
+  listed in §17.13, but how much of the *deployment's* `opening_hours` data it can read is
+  unknown until the import runs and someone samples it. Expect `null` for the long tail
+  (`sunrise-sunset`, month selectors, free text).
+- **Timezone coverage beyond Canada/US/Australia** is a country-level table; a place in a
+  multi-zone country outside those three gets its country's default zone, which may be an hour
+  or more off.
+- **Latency and throughput** are unmeasured: no benchmark has been run on this service.
+- The compose entry in `~/geo/deploy` has not been added (out of scope for this branch).
+
+### 17.19 Recipes
+
+```sh
+# Drug stores within 500 m, nearest first
+curl 'http://10.0.0.242:2323/v1/nearby?lat=49.2827&lon=-123.1207&radius=500&category=drug%20store'
+
+# ... only the ones open now
+curl 'http://10.0.0.242:2323/v1/nearby?lat=49.2827&lon=-123.1207&radius=500&category=pharmacy&open_now=true'
+
+# Page 2 of that query: take next_cursor from page 1 and pass it back as page=
+curl 'http://10.0.0.242:2323/v1/nearby?lat=49.2827&lon=-123.1207&radius=500&category=pharmacy&page=<next_cursor>'
+
+# The nearest three Starbucks, and how far the search had to reach
+curl 'http://10.0.0.242:2323/v1/nearest?lat=49.2827&lon=-123.1207&of=Starbucks&kind=brand&count=3'
+
+# An address, resolved
+curl 'http://10.0.0.242:2323/v1/geocode?q=12%20Main%20St%20Burnaby&country=ca&limit=3'
+
+# What is at this point
+curl 'http://10.0.0.242:2323/v1/reverse?lat=49.2827&lon=-123.1207&radius=50'
+
+# The full business card for one place
+curl 'http://10.0.0.242:2323/v1/place/N/123456'
+
+# Cafes in British Columbia within 2 km, open now
+curl 'http://10.0.0.242:2323/v1/search/within?category=cafe&state=BC&lat=49.2827&lon=-123.1207&radius=2000&open_now=true'
+
+# Coffee along a drive from downtown to Burnaby
+curl 'http://10.0.0.242:2323/v1/corridor?polyline=49.2827,-123.1207;49.2488,-122.9805&width=250&category=coffee'
+
+# Four questions in one round trip
+curl -X POST 'http://10.0.0.242:2323/v1/batch' -H 'content-type: application/json' -d '{
+  "requests": [
+    {"op": "geocode", "params": {"q": "12 Main St Burnaby", "country": "ca"}},
+    {"op": "nearby",  "params": {"lat": 49.2827, "lon": -123.1207, "radius": 300, "category": "coffee"}},
+    {"op": "detail",  "params": {"osm_type": "N", "osm_id": 123456}},
+    {"op": "reverse", "params": {"lat": 49.2827, "lon": -123.1207}}
+  ]}'
+
+# Readiness, then a probe that must return a hit
+curl -s http://10.0.0.242:2323/status        # "status": "no_data" means wait
+curl -s 'http://10.0.0.242:2323/v1/geocode?q=Vancouver'
+```

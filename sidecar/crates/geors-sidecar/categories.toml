@@ -1,0 +1,348 @@
+# Plain-language category map for the geors sidecar's /v1 routes.
+#
+# Each term expands to a list of OSM tag filters in Photon's `osm_tag` syntax
+# (the same grammar the engine's TagFilter parses):
+#
+#   amenity:pharmacy      key=amenity, value=pharmacy — included
+#   amenity               any place with an amenity key
+#   :cafe                 value=cafe under any key
+#   !amenity:parking      excluded
+#
+# A request may also name the filter directly (`category=amenity:pharmacy`),
+# so this file is a convenience, not a gate. Aliases are looked up after the
+# term itself. Editing this file means rebuilding the image; set
+# GEORS_CATEGORIES_FILE to load a different one at startup instead.
+#
+# Keep values lowercase: OSM tag values are lowercase and the engine compares
+# them exactly.
+
+[categories]
+
+# ---- health
+pharmacy = ["amenity:pharmacy", "healthcare:pharmacy"]
+hospital = ["amenity:hospital"]
+clinic = ["amenity:clinic", "amenity:doctors", "healthcare:clinic"]
+dentist = ["amenity:dentist", "healthcare:dentist"]
+veterinarian = ["amenity:veterinary", "healthcare:veterinary"]
+optician = ["shop:optician"]
+physiotherapist = ["healthcare:physiotherapist"]
+laboratory = ["healthcare:laboratory"]
+hearing_aids = ["shop:hearing_aids"]
+
+# ---- food and drink
+coffee = ["amenity:cafe"]
+restaurant = ["amenity:restaurant"]
+fast_food = ["amenity:fast_food"]
+bakery = ["shop:bakery"]
+bar = ["amenity:bar"]
+pub = ["amenity:pub"]
+ice_cream = ["amenity:ice_cream", "shop:ice_cream"]
+juice = ["shop:beverages", "amenity:juice_bar"]
+butcher = ["shop:butcher"]
+deli = ["shop:deli", "shop:cheese"]
+
+# ---- retail
+grocery = ["shop:supermarket", "shop:grocery", "shop:greengrocer", "shop:farm", "shop:health_food"]
+convenience_store = ["shop:convenience"]
+supermarket = ["shop:supermarket"]
+hardware_store = ["shop:hardware", "shop:doityourself"]
+liquor_store = ["shop:alcohol"]
+department_store = ["shop:department_store"]
+mall = ["shop:mall"]
+clothing_store = ["shop:clothes"]
+shoe_store = ["shop:shoes"]
+book_store = ["shop:books"]
+electronics_store = ["shop:electronics"]
+computer_store = ["shop:computer"]
+mobile_phone_store = ["shop:mobile_phone"]
+furniture_store = ["shop:furniture"]
+home_goods = ["shop:houseware", "shop:interior_decoration"]
+garden_centre = ["shop:garden_centre"]
+florist = ["shop:florist"]
+pet_store = ["shop:pet"]
+toy_store = ["shop:toys"]
+jewelry = ["shop:jewelry"]
+gift_shop = ["shop:gift", "shop:souvenir"]
+sporting_goods = ["shop:sports"]
+bicycle_store = ["shop:bicycle"]
+car_parts = ["shop:car_parts", "shop:car_repair"]
+tire_shop = ["shop:tyres"]
+pawn_shop = ["shop:pawnbroker"]
+second_hand = ["shop:second_hand", "shop:charity"]
+laundromat = ["shop:laundry", "shop:dry_cleaning"]
+tailor = ["shop:tailor"]
+hair_salon = ["shop:hairdresser", "shop:beauty"]
+tattoo = ["shop:tattoo"]
+stationery = ["shop:stationery", "shop:copyshop"]
+storage = ["shop:storage_rental"]
+
+# ---- money and services
+bank = ["amenity:bank"]
+atm = ["amenity:atm"]
+post_office = ["amenity:post_office"]
+post_box = ["amenity:post_box"]
+currency_exchange = ["amenity:bureau_de_change"]
+travel_agency = ["shop:travel_agency"]
+insurance = ["office:insurance"]
+lawyer = ["office:lawyer"]
+accountant = ["office:accountant"]
+real_estate = ["office:estate_agent"]
+employment_agency = ["office:employment_agency"]
+coworking = ["office:coworking"]
+notary = ["office:notary"]
+
+# ---- fuel and vehicles
+gas_station = ["amenity:fuel"]
+charging_station = ["amenity:charging_station"]
+car_wash = ["amenity:car_wash"]
+car_repair = ["shop:car_repair"]
+parking = ["amenity:parking"]
+bicycle_parking = ["amenity:bicycle_parking"]
+car_rental = ["amenity:car_rental"]
+car_sharing = ["amenity:car_sharing"]
+taxi = ["amenity:taxi"]
+
+# ---- lodging
+hotel = ["tourism:hotel"]
+motel = ["tourism:motel"]
+hostel = ["tourism:hostel"]
+guest_house = ["tourism:guest_house", "tourism:bed_and_breakfast"]
+campground = ["tourism:camp_site", "tourism:caravan_site"]
+
+# ---- education and civic
+school = ["amenity:school"]
+university = ["amenity:university"]
+college = ["amenity:college"]
+kindergarten = ["amenity:kindergarten"]
+library = ["amenity:library"]
+place_of_worship = ["amenity:place_of_worship"]
+community_centre = ["amenity:community_centre"]
+townhall = ["amenity:townhall"]
+police = ["amenity:police"]
+fire_station = ["amenity:fire_station"]
+courthouse = ["amenity:courthouse"]
+driving_school = ["amenity:driving_school"]
+
+# ---- leisure and culture
+gym = ["leisure:fitness_centre"]
+swimming_pool = ["leisure:swimming_pool", "leisure:water_park"]
+park = ["leisure:park"]
+playground = ["leisure:playground"]
+sports_field = ["leisure:pitch"]
+golf_course = ["leisure:golf_course"]
+cinema = ["amenity:cinema"]
+theatre = ["amenity:theatre"]
+museum = ["tourism:museum"]
+art_gallery = ["tourism:gallery"]
+tourist_attraction = ["tourism:attraction"]
+zoo = ["tourism:zoo"]
+casino = ["amenity:casino"]
+nightclub = ["amenity:nightclub"]
+karaoke = ["amenity:karaoke_box", "amenity:karaoke"]
+
+# ---- transport
+train_station = ["railway:station", "railway:halt"]
+bus_station = ["amenity:bus_station"]
+airport = ["aeroway:aerodrome"]
+ferry_terminal = ["amenity:ferry_terminal"]
+taxi_stand = ["amenity:taxi"]
+
+# ---- everyday
+toilets = ["amenity:toilets"]
+drinking_water = ["amenity:drinking_water"]
+recycling = ["amenity:recycling"]
+
+[aliases]
+
+# health
+"drug store" = "pharmacy"
+"drugstore" = "pharmacy"
+"drug shop" = "pharmacy"
+"chemist" = "pharmacy"
+"apothecary" = "pharmacy"
+"dispensary" = "pharmacy"
+"hospital emergency" = "hospital"
+"walk-in clinic" = "clinic"
+"medical clinic" = "clinic"
+"doctors office" = "clinic"
+"doctor" = "clinic"
+"doctors" = "clinic"
+"dental office" = "dentist"
+"dental clinic" = "dentist"
+"vet" = "veterinarian"
+"animal hospital" = "veterinarian"
+
+# food and drink
+"cafe" = "coffee"
+"coffee shop" = "coffee"
+"coffeehouse" = "coffee"
+"coffee house" = "coffee"
+"espresso" = "coffee"
+"restaurants" = "restaurant"
+"diner" = "restaurant"
+"fast-food" = "fast_food"
+"fastfood" = "fast_food"
+"takeout" = "fast_food"
+"take out" = "fast_food"
+"burger" = "fast_food"
+"pizza" = "fast_food"
+"bakeries" = "bakery"
+"pastry shop" = "bakery"
+"pâtisserie" = "bakery"
+"patisserie" = "bakery"
+"bar and grill" = "pub"
+"brewery" = "pub"
+
+# retail
+"groceries" = "grocery"
+"grocers" = "grocery"
+"food store" = "grocery"
+"vegetable store" = "grocery"
+"corner store" = "convenience_store"
+"convenience" = "convenience_store"
+"corner shop" = "convenience_store"
+"depanneur" = "convenience_store"
+"dépanneur" = "convenience_store"
+"hardware" = "hardware_store"
+"hardware shop" = "hardware_store"
+"home improvement" = "hardware_store"
+"building supplies" = "hardware_store"
+"diy store" = "hardware_store"
+"liquor" = "liquor_store"
+"liquor shop" = "liquor_store"
+"beer store" = "liquor_store"
+"wine store" = "liquor_store"
+"off licence" = "liquor_store"
+"bottle shop" = "liquor_store"
+"clothing" = "clothing_store"
+"clothes" = "clothing_store"
+"apparel" = "clothing_store"
+"shoes" = "shoe_store"
+"books" = "book_store"
+"bookshop" = "book_store"
+"electronics" = "electronics_store"
+"computer store" = "computer_store"
+"phone store" = "mobile_phone_store"
+"cell phone store" = "mobile_phone_store"
+"furniture" = "furniture_store"
+"garden center" = "garden_centre"
+"garden centre" = "garden_centre"
+"flower shop" = "florist"
+"flowers" = "florist"
+"pet shop" = "pet_store"
+"toys" = "toy_store"
+"jewellery" = "jewelry"
+"jeweler" = "jewelry"
+"gifts" = "gift_shop"
+"sports store" = "sporting_goods"
+"bike shop" = "bicycle_store"
+"bicycle shop" = "bicycle_store"
+"auto parts" = "car_parts"
+"tyres" = "tire_shop"
+"tires" = "tire_shop"
+"laundry" = "laundromat"
+"dry cleaner" = "laundromat"
+"haircut" = "hair_salon"
+"hairdresser" = "hair_salon"
+"hair dresser" = "hair_salon"
+"barber" = "hair_salon"
+"barbershop" = "hair_salon"
+"beauty salon" = "hair_salon"
+"nail salon" = "hair_salon"
+"copy shop" = "stationery"
+"print shop" = "stationery"
+
+# money and services
+"cash machine" = "atm"
+"cashpoint" = "atm"
+"teller machine" = "atm"
+"post office" = "post_office"
+"mail" = "post_office"
+"postal office" = "post_office"
+"mailbox" = "post_box"
+"post box" = "post_box"
+"currency exchange" = "currency_exchange"
+"bureau de change" = "currency_exchange"
+"travel agent" = "travel_agency"
+"law office" = "lawyer"
+"attorney" = "lawyer"
+"real estate agent" = "real_estate"
+"realtor" = "real_estate"
+"accounting" = "accountant"
+"cpa" = "accountant"
+
+# fuel and vehicles
+"gas" = "gas_station"
+"petrol station" = "gas_station"
+"petrol" = "gas_station"
+"fuel" = "gas_station"
+"service station" = "gas_station"
+"filling station" = "gas_station"
+"ev charging" = "charging_station"
+"charging" = "charging_station"
+"ev charger" = "charging_station"
+"car wash" = "car_wash"
+"mechanic" = "car_repair"
+"garage" = "car_repair"
+"auto repair" = "car_repair"
+"parking lot" = "parking"
+"parkade" = "parking"
+"car park" = "parking"
+"rental car" = "car_rental"
+
+# lodging
+"hotels" = "hotel"
+"inn" = "hotel"
+"accommodation" = "hotel"
+"bed and breakfast" = "guest_house"
+"b&b" = "guest_house"
+"campsite" = "campground"
+"camping" = "campground"
+"rv park" = "campground"
+
+# education and civic
+"schools" = "school"
+"high school" = "school"
+"elementary school" = "school"
+"church" = "place_of_worship"
+"temple" = "place_of_worship"
+"mosque" = "place_of_worship"
+"synagogue" = "place_of_worship"
+"city hall" = "townhall"
+"police station" = "police"
+"fire hall" = "fire_station"
+"fire department" = "fire_station"
+
+# leisure and culture
+"gymnasium" = "gym"
+"fitness" = "gym"
+"fitness centre" = "gym"
+"workout" = "gym"
+"swimming" = "swimming_pool"
+"pool" = "swimming_pool"
+"movie theatre" = "cinema"
+"movie theater" = "cinema"
+"movies" = "cinema"
+"theater" = "theatre"
+"art gallery" = "art_gallery"
+"gallery" = "art_gallery"
+"attraction" = "tourist_attraction"
+"night club" = "nightclub"
+"club" = "nightclub"
+
+# transport
+"train station" = "train_station"
+"railway station" = "train_station"
+"bus terminal" = "bus_station"
+"bus stop" = "bus_station"
+"airport terminal" = "airport"
+"ferry" = "ferry_terminal"
+
+# everyday
+"washroom" = "toilets"
+"restroom" = "toilets"
+"bathroom" = "toilets"
+"public toilet" = "toilets"
+"water fountain" = "drinking_water"
+"bottle return" = "recycling"
+"bottle depot" = "recycling"

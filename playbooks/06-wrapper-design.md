@@ -114,9 +114,76 @@ raw `osm_key:value` so the map is a convenience, not a gate.
 - Unit tests use a fake `HttpMessageHandler` with fixture JSON captured from the API reference; an
   opt-in integration test runs against `GEORS_BASE_URL` when the live server has data.
 
+## Decisions taken while building the sidecar (2026-12-21, branch `feat/sidecar`)
+
+The contract above is what was built, with these decisions where it was silent or ambiguous.
+Each is implemented, not proposed; the code is in `sidecar/crates/geors-sidecar/`.
+
+1. **No `status` field on the place object.** The example's
+   `"status": "open_now is true|false|null (...)"` is read as a description of `open_now`, not
+   as a second field: `open_now` alone carries the tri-state, and a client that expected a
+   string there gets nothing rather than a redundant copy. `src/place.rs`.
+2. **503 has a real cause: no data loaded.** A request that arrives before the first partition
+   is opened answers `503 {"error":{"code":"busy"}}` naming the import command, and `/status`
+   answers `"status": "no_data"`. The process starts without data and retries every 5 s
+   instead of crash-looping behind a running import (`src/state.rs`). geors itself cannot start
+   without data, so this case does not exist there.
+3. **`/v1/nearby` without a `category`** returns points of interest (`layer=poi`) — "what is
+   around me" — rather than every house and street segment. With a category, the tag filter
+   decides and all layers are considered.
+4. **Paging is a bounded window.** Each request draws at most 500 candidates
+   (`GEORS_PAGE_WINDOW`) and returns the part after the cursor; a result set larger than the
+   window pages to 500 and stops with `next_cursor: null`. The engine has no `offset`, and a
+   second `search` call cannot be told where to resume. Raise the window to page deeper.
+   `src/cursor.rs`.
+5. **`/v1/search/within`'s `state` filter is a post-filter** over those 500 candidates, not a
+   pre-constraint from the region's bbox. The bbox route was rejected: it needs a second
+   lookup for the region's own extent, and it would silently drop results when the region's
+   polygon is missing from the partition. Consequence: a state filter over a very dense area
+   may return a short page (`next_cursor` continues).
+6. **`/v1/reverse` returns one engine call, twice over**: the nearest row's structured address
+   as `address` (null when nothing is within the radius) and the same rows as `places`
+   (10, `GEORS_REVERSE_LIMIT`). No `limit` parameter, per the contract.
+7. **`/v1/nearest` reports `radius_used_m`** — the rung of the ladder (250 m … `max_radius`)
+   the answer came from, or `max_radius` when nothing was found. `kind=any` treats the term as
+   a category when the map knows it and as brand text otherwise; `kind=category` with an
+   unknown term is a 400.
+8. **`/v1/corridor` is sampled at most 120 times** and widens its spacing beyond that, so a
+   route long relative to `width` is searched coarsely rather than with hundreds of queries.
+   `limit` is capped at 200 (the contract gave a default only). `distance_m` on a corridor
+   result is the distance to the route, not to the sample. `src/v1/corridor.rs`, `src/geo.rs`.
+9. **`/v1/batch`'s unknown `op` is a per-item error**, not a 400 for the whole request: a
+   client that sends one bad item still gets the other 49 answers. `op` names are
+   `geocode|reverse|detail|nearby`, as the contract listed.
+10. **Raw routes keep geors' bodies but not geors' error shape.** `{"error":{"code","message"}}`
+    everywhere the sidecar answers, including `/search`; a geors client that parses
+    `error` as a string must change that one line. Success bodies (GeoJSON, `/status`,
+    `/metrics`) are unchanged.
+11. **`payment`/`diet` are `null` when empty**, not `{}`, matching the "absent values are null"
+    rule the rest of the object follows.
+12. **Timezone coverage**: state-level for Canada, the United States and Australia; a country
+    default for ~130 countries; `null` (and therefore `open_now: null`) for anything else.
+    Multi-zone states use their largest population's zone. `src/regions.rs`.
+13. **`PH` selectors are parsed and ignored** (no holiday calendar); a value whose only
+    content is `PH` is `null`. `src/hours.rs`.
+14. **The category map ships 114 terms** including every term the requirement named (drug
+    store/pharmacy, coffee, restaurant, grocery, hardware store, bank, post office, gas station,
+    hotel, school, hospital, dentist, hair salon, liquor store, convenience store, fast food),
+    and is overridable with `GEORS_CATEGORIES_FILE`.
+15. **The sidecar has its own Cargo workspace and lockfile** (`sidecar/Cargo.lock`), pinned to
+    the same axum 0.8.9 / tokio 1.53 / tower-http 0.7 as the root workspace, so the image build
+    is reproducible and the two workspaces cannot drift into duplicate dependency trees.
+
 ## Status (2026-12-21)
 
-- Shape recorded; sidecar and .NET client subagents dispatched.
-- Sidecar must fold its `/v1` routes into `05-api-reference.md` once implemented (same commit).
-- Live server not yet serving (import pending); no `/v1` response captured yet — all examples are
-  contract, not observed output.
+- Shape recorded; sidecar **built and tested** on `feat/sidecar`; the .NET client dispatched
+  in parallel on its own branch.
+- The `/v1` surface is folded into `05-api-reference.md` §17 (same commit as the code).
+- 85 tests pass (`cargo test`), `cargo clippy --all-targets` is clean, and the distroless image
+  builds and runs — verified serving 503/`no_data`/114 categories against an empty data
+  directory, not against imported data.
+- **Live server not serving: no partition has been imported** on 10.0.0.242 (the data directory
+  holds only `import/`), so no `/v1` response against `ca`/`us` has been observed and the
+  examples in §17 are contract-and-fixture, not captured output.
+- Still to do outside this branch: the compose entry in `~/geo/deploy` (port 2323, `/data`
+  read-only), and a sampling pass over real `opening_hours` values once data is in.
