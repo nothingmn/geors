@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="Geors.Client.Tests/Geors.Client.Tests.csproj" />
+  <Project Path="Geors.Client/Geors.Client.csproj" />
+</Solution>
