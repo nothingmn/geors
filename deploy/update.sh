@@ -18,7 +18,7 @@ DEPLOY_DIR=/home/robchartier/geo/deploy
 DATA_DIR=/home/robchartier/geo/data
 GENERATION_FILE=$DATA_DIR/GENERATION
 STATUS_URL=http://127.0.0.1:2322/status
-SMOKE_URL='http://127.0.0.1:2322/search?q=starbucks&limit=1'
+SMOKE_URL='http://127.0.0.1:2323/v1/nearest?lat=49.2827&lon=-123.1207&of=starbucks&kind=brand&count=1'
 
 MAX_ATTEMPTS=3
 RETRY_SLEEP=120
@@ -147,12 +147,38 @@ else
 fi
 
 # ------------------------------------------------------------- smoke query
+# The smoke is a live /v1 call against the composed service on :2323, because
+# that is the port every client uses and :2322 answers 404 for every /v1 path.
+# It must be a data query: /v1/categories is answered from the sidecar's own
+# category file and would pass against an empty index.
+COMPOSED_STATUS_URL=http://127.0.0.1:2323/status
 log "smoke query: $SMOKE_URL"
-smoke=$("$CURL" -fsS --max-time 30 "$SMOKE_URL") || die "smoke query failed (curl non-zero)"
-features=$("$JQ" -r '(.features // []) | length' <<<"$smoke") || die "smoke query returned something that is not GeoJSON"
-if [ "$features" -lt 1 ]; then
-  die "smoke query returned 0 results for 'starbucks'; the index looks empty or broken"
+smoke=$("$CURL" -fsS --max-time 30 "$SMOKE_URL") || smoke=""
+hits=""
+if [ -n "$smoke" ]; then
+  hits=$("$JQ" -r '(.results // []) | length' <<<"$smoke" 2>/dev/null) || hits=""
 fi
-log "smoke query OK: $features result(s)"
+if [ -z "$hits" ] || [ "$hits" -lt 1 ]; then
+  # The smoke now tests a second service, so a failure says which half failed:
+  # if :2323/status does not answer 200 the container is down and the import is
+  # probably fine; if it does answer, the index is what looks wrong.
+  code=$("$CURL" -s --max-time 5 -o /dev/null -w '%{http_code}' "$COMPOSED_STATUS_URL") || code="000"
+  if [ "$code" != "200" ]; then
+    die "smoke failed: the composed service on :2323 did not answer (/status $code) — the import itself may have succeeded; check logs/update.log and :2323/status before re-running"
+  fi
+  die "smoke query returned 0 results for 'starbucks'; the index or the sidecar looks empty or broken"
+fi
+log "smoke query OK: $hits result(s)"
+
+# The fold-in check above proves the *engine* reloaded; the composed service is
+# what every client uses, so its generation has to agree before this run is
+# clean. On a quiet week the fold-in block did not run, so the engine's
+# pre-flight generation stands in for the verified one.
+gen_engine=${g:-$gen_before}
+g2=$("$CURL" -s --max-time 10 "$COMPOSED_STATUS_URL" | "$JQ" -r '.generation // ""') || g2=""
+if [ -n "$gen_engine" ] && [ "$g2" != "$gen_engine" ]; then
+  die "the composed service on :2323 is serving generation '${g2:-<none>}' while the engine serves '${gen_engine:-<none>}'; the sidecar has not adopted the new data — check 'docker compose logs sidecar' and :2323/status"
+fi
+log "composed service generation matches the engine: ${g2:-<none>}"
 
 log "=== geors update finished cleanly ==="
