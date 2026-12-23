@@ -13,6 +13,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use chrono::{DateTime, Utc};
 use geors::{AdminUnit, Geocoder, GeocoderConfig, Layer, LonLat, OsmType, Place};
+use geors_sidecar::nar::{AddressEntry, AddressIndex, build_index};
 use geors_sidecar::{AppState, Clock, Config, FixedClock, router};
 use http_body_util::BodyExt;
 use serde_json::Value;
@@ -157,6 +158,28 @@ fn north(metres: f64) -> f64 {
     LAT + metres / 111_320.0
 }
 
+/// A register entry `metres` north of the reference point, with the field set
+/// a real register record carries: house number, street, city, province, postal
+/// code, and no unit.
+fn register_entry(metres: f64, housenumber: &str) -> AddressEntry {
+    AddressEntry {
+        lat: north(metres),
+        lon: LON,
+        housenumber: Some(housenumber.into()),
+        street: Some("Dawson Street".into()),
+        unit: None,
+        city: Some("Burnaby".into()),
+        state: Some("British Columbia".into()),
+        postcode: Some("V5H 2A1".into()),
+    }
+}
+
+/// A built register index, as the sidecar loads one.
+fn register(entries: Vec<AddressEntry>) -> AddressIndex {
+    AddressIndex::from_bytes(build_index(&entries, "StatsCan NAR 2026-06", "2026-06"))
+        .expect("a built register index reads back")
+}
+
 /// Eight restaurants at 10–40 m that a `open_now=true` read must look past:
 /// four closed at the pinned clock (Monday 13:00 PDT), two with no opening
 /// hours, two with hours the evaluator cannot read. All eight are nearer than
@@ -288,25 +311,15 @@ fn api() -> Api {
 }
 
 fn api_at(dir: TempDir) -> Api {
-    let config = Config::for_tests(dir.path());
-    // 2026-06-15T20:00Z is Monday 13:00 in Vancouver (PDT).
-    let clock: Arc<dyn Clock> = Arc::new(FixedClock(
-        "2026-06-15T20:00:00Z".parse::<DateTime<Utc>>().unwrap(),
-    ));
-    let state = AppState::with_clock(config, clock);
-    let geocoder = Geocoder::open(dir.path(), GeocoderConfig::default()).unwrap();
-    state.install(geocoder);
-    Api {
-        app: router(state),
-        _data: dir,
-    }
+    api_on(dir, Config::default(), None)
 }
 
-/// The same router as `api_at`, over a caller's fixture. `config` sets every
-/// knob; the fixture is written into a fresh temporary directory, whose path
-/// replaces `config.data_dir`, and the clock is the same pinned Monday 13:00
-/// (PDT) that makes `open_now` hour-proof.
-fn api_with_places(places: Vec<Place>, config: Config) -> Api {
+/// The same router as `api_at`, over a caller's fixture and with an optional
+/// address register. `config` sets every knob; the fixture is written into a
+/// fresh temporary directory, whose path replaces `config.data_dir`, and the
+/// clock is the same pinned Monday 13:00 (PDT) that makes `open_now`
+/// hour-proof.
+fn api_with(places: Vec<Place>, config: Config, address: Option<AddressIndex>) -> Api {
     let dir = TempDir::new().unwrap();
     geors_index::write_partition_from_places(
         dir.path(),
@@ -318,6 +331,15 @@ fn api_with_places(places: Vec<Place>, config: Config) -> Api {
     )
     .unwrap();
     geors_core::storage::bump_generation(dir.path()).unwrap();
+    api_on(dir, config, address)
+}
+
+fn api_with_places(places: Vec<Place>, config: Config) -> Api {
+    api_with(places, config, None)
+}
+
+/// One router over an already-written data directory.
+fn api_on(dir: TempDir, config: Config, address: Option<AddressIndex>) -> Api {
     let config = Config {
         data_dir: dir.path().to_path_buf(),
         ..config
@@ -328,6 +350,9 @@ fn api_with_places(places: Vec<Place>, config: Config) -> Api {
     let state = AppState::with_clock(config, clock);
     let geocoder = Geocoder::open(dir.path(), GeocoderConfig::default()).unwrap();
     state.install(geocoder);
+    if let Some(index) = address {
+        state.install_address(index);
+    }
     Api {
         app: router(state),
         _data: dir,
@@ -769,6 +794,107 @@ async fn reverse_gives_an_address_and_the_places_around_it() {
     assert_eq!(body["places"].as_array().unwrap().len(), 0);
     let (status, _) = get(&api, "/v1/reverse?lat=48.0").await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn reverse_answers_with_the_nearest_address_point() {
+    // 6309 Dawson Street 20 m north of the query point, and another register
+    // point 200 m away that must not be chosen.
+    let index = register(vec![
+        register_entry(20.0, "6309"),
+        register_entry(200.0, "6400"),
+    ]);
+    let api = api_with(places(), Config::default(), Some(index));
+    let (status, body) = get(&api, &format!("/v1/reverse?lat={LAT}&lon={LON}&radius=200")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let point = &body["address_point"];
+    assert_eq!(point["housenumber"], "6309", "{body}");
+    assert_eq!(point["street"], "Dawson Street", "{body}");
+    assert_eq!(point["unit"], Value::Null, "{body}");
+    assert_eq!(point["city"], "Burnaby", "{body}");
+    assert_eq!(
+        point["county"],
+        Value::Null,
+        "the register has no county: {body}"
+    );
+    assert_eq!(point["state"], "British Columbia", "{body}");
+    assert_eq!(point["postcode"], "V5H 2A1", "{body}");
+    assert_eq!(point["country"], "Canada", "{body}");
+    assert_eq!(point["country_code"], "ca", "{body}");
+    assert_eq!(point["source"], "StatsCan NAR 2026-06", "{body}");
+    let distance = point["distance_m"].as_f64().unwrap();
+    assert!((distance - 20.0).abs() <= 0.2, "{distance}");
+    let lat = point["lat"].as_f64().unwrap();
+    assert!((lat - north(20.0)).abs() < 1e-5, "{lat} vs {}", north(20.0));
+    let lon = point["lon"].as_f64().unwrap();
+    assert!((lon - LON).abs() < 1e-5, "{lon} vs {LON}");
+
+    // `address` and `places` are unchanged beside it.
+    assert_eq!(body["address"]["city"], "Vancouver", "{body}");
+    assert_eq!(body["places"][0]["osm_id"], 1, "{body}");
+}
+
+/// The absence rule, both ways: a register point inside fifty metres is
+/// returned, one at sixty metres is not, and no register at all still answers
+/// `null` rather than an error.
+#[tokio::test]
+async fn reverse_address_point_is_null_when_the_point_is_beyond_fifty_metres() {
+    let inside = api_with(
+        places(),
+        Config::default(),
+        Some(register(vec![register_entry(45.0, "6309")])),
+    );
+    let (status, body) = get(&inside, &format!("/v1/reverse?lat={LAT}&lon={LON}")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["address_point"]["housenumber"], "6309", "{body}");
+    let distance = body["address_point"]["distance_m"].as_f64().unwrap();
+    assert!((distance - 45.0).abs() < 0.2, "{distance}");
+
+    let beyond = api_with(
+        places(),
+        Config::default(),
+        Some(register(vec![register_entry(60.0, "6309")])),
+    );
+    let (status, body) = get(&beyond, &format!("/v1/reverse?lat={LAT}&lon={LON}")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["address_point"],
+        Value::Null,
+        "sixty metres is outside the fifty-metre rule: {body}"
+    );
+    // The map record still answers.
+    assert_eq!(body["address"]["city"], "Vancouver", "{body}");
+
+    let api = api();
+    let (status, body) = get(&api, &format!("/v1/reverse?lat={LAT}&lon={LON}")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["address_point"], Value::Null, "{body}");
+}
+
+#[tokio::test]
+async fn raw_reverse_carries_the_address_point() {
+    let registered = api_with(
+        places(),
+        Config::default(),
+        Some(register(vec![register_entry(20.0, "6309")])),
+    );
+    let (status, body) = get(&registered, &format!("/reverse?lat={LAT}&lon={LON}")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["type"], "FeatureCollection", "{body}");
+    assert_eq!(
+        body["address_point"]["housenumber"], "6309",
+        "the foreign member is beside the features: {body}"
+    );
+    assert_eq!(body["address_point"]["source"], "StatsCan NAR 2026-06");
+    // geors' own features are untouched.
+    assert_eq!(body["features"][0]["properties"]["osm_id"], 1, "{body}");
+    assert_eq!(body["features"][0]["geometry"]["type"], "Point", "{body}");
+
+    // Without a register the member is still there, and null.
+    let api = api();
+    let (status, body) = get(&api, &format!("/reverse?lat={LAT}&lon={LON}")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["address_point"], Value::Null, "{body}");
 }
 
 #[tokio::test]

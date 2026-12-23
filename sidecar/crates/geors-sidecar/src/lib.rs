@@ -13,7 +13,8 @@
 //!   does not do: plain-language categories, open-now (with a
 //!   country/state → timezone table and an `opening_hours` evaluator),
 //!   radius/geofence search, state restriction, paging past the engine's
-//!   limit, detail by id, batch and corridor.
+//!   limit, detail by id, batch and corridor, and the civic address of a point
+//!   from the Statistics Canada National Address Register (`nar`).
 //!
 //! It opens the data directory read-only and picks up a new `GENERATION` on
 //! its own; it never writes to `/data`.
@@ -25,6 +26,7 @@ pub mod error;
 pub mod geo;
 pub mod hours;
 pub mod metrics;
+pub mod nar;
 pub mod params;
 pub mod place;
 pub mod raw;

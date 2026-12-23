@@ -20,6 +20,7 @@ use serde::Serialize;
 use tracing::debug;
 
 use crate::error::ApiError;
+use crate::nar::MAX_DISTANCE_M;
 use crate::params::{self, ContainsParams, LookupParams, PointParams, SearchParams};
 use crate::state::AppState;
 
@@ -47,6 +48,11 @@ pub async fn search(
 }
 
 /// `GET /reverse`: what is at this point.
+///
+/// geors' own GeoJSON, with one foreign member added: `address_point`, the
+/// civic address from the Statistics Canada register within fifty metres of
+/// the query coordinate, or `null`. A GeoJSON consumer ignores what it does not
+/// know, so the raw contract stays backwards compatible.
 pub async fn reverse(
     State(state): State<Arc<AppState>>,
     RawQuery(raw): RawQuery,
@@ -54,12 +60,22 @@ pub async fn reverse(
 ) -> GeoJson {
     let Query(params) = params?;
     let out = params.output()?;
+    let (lat, lon) = (params.lat, params.lon);
     let request = params.into_reverse(params::osm_tags(raw.as_deref())?)?;
-    Ok(Json(
-        state
-            .query(move |geocoder| Ok(collection(&geocoder.reverse(&request)?, &out)))
-            .await?,
-    ))
+    let mut coll = state
+        .query(move |geocoder| Ok(collection(&geocoder.reverse(&request)?, &out)))
+        .await?;
+    let point = match (lat, lon) {
+        (Some(lat), Some(lon)) => state
+            .address_index()
+            .and_then(|index| index.nearest(lat, lon, MAX_DISTANCE_M)),
+        _ => None,
+    };
+    let value = serde_json::to_value(point).unwrap_or(serde_json::Value::Null);
+    coll.foreign_members
+        .get_or_insert_with(serde_json::Map::new)
+        .insert("address_point".into(), value);
+    Ok(Json(coll))
 }
 
 /// `GET /nearest`: the exact k nearest, no text.

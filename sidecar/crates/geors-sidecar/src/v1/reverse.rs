@@ -14,6 +14,7 @@ use geors::Reverse;
 use serde::{Deserialize, Serialize};
 
 use crate::error::ApiError;
+use crate::nar::{AddressPoint, MAX_DISTANCE_M};
 use crate::params;
 use crate::place::{ApiAddress, ApiPlace, Found, open_state};
 use crate::state::AppState;
@@ -35,12 +36,22 @@ pub struct ReverseResponse {
     /// The structured address of the nearest result, or `null` when nothing
     /// is within the radius.
     pub address: Option<ApiAddress>,
+    /// The civic address from the Statistics Canada National Address Register
+    /// within [`crate::nar::MAX_DISTANCE_M`] of the query point, or `null` when
+    /// no register point is that close (or no register is loaded).
+    ///
+    /// It sits beside `address` rather than replacing it: the map record and
+    /// the register disagree often, the map record carries what a person would
+    /// name (cafés, shops), and the register carries the house number the map
+    /// record rarely has.
+    pub address_point: Option<AddressPoint>,
     pub places: Vec<ApiPlace>,
 }
 
 pub async fn run(state: &Arc<AppState>, input: ReverseParams) -> Result<ReverseResponse, ApiError> {
     let point = params::required_point(input.lat, input.lon)?;
     let radius = params::radius(input.radius, MAX_RADIUS_M)?.unwrap_or(DEFAULT_RADIUS_M);
+    let (lat, lon) = (point.lat, point.lon);
     let request = Reverse::at(point)
         .radius_m(radius)
         .limit(state.config.reverse_limit);
@@ -57,8 +68,12 @@ pub async fn run(state: &Arc<AppState>, input: ReverseParams) -> Result<ReverseR
 
     let now = state.clock.now();
     let address = found.first().map(ApiAddress::of);
+    let address_point = state
+        .address_index()
+        .and_then(|index| index.nearest(lat, lon, MAX_DISTANCE_M));
     Ok(ReverseResponse {
         address,
+        address_point,
         places: found
             .iter()
             .map(|f| ApiPlace::of(f, open_state(f, now)))

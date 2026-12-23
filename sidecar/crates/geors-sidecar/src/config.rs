@@ -22,6 +22,14 @@ pub const DEFAULT_CORRIDOR_LIMIT: usize = 50;
 pub struct Config {
     /// The geors data directory, opened read-only.
     pub data_dir: PathBuf,
+    /// The Statistics Canada address-register index (`GEORS_ADDRESS_POINTS`).
+    ///
+    /// Not under `data_dir`: the geors data directory belongs to the imports
+    /// and is replaced wholesale by a new generation, while the register index
+    /// is built once per register edition and swapped on its own. Absent, the
+    /// sidecar answers `/v1/reverse` without an `address_point`; it is never a
+    /// startup failure.
+    pub address_points: PathBuf,
     /// `host:port`.
     pub bind: String,
     /// How often `<data>/GENERATION` is checked for a new import.
@@ -55,6 +63,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             data_dir: PathBuf::from("/data"),
+            address_points: PathBuf::from("/data/address_points/address_points.bin"),
             bind: "0.0.0.0:2323".into(),
             watch_secs: 5,
             log: "info".into(),
@@ -97,6 +106,9 @@ impl Config {
             data_dir: var("GEORS_DATA")
                 .map(PathBuf::from)
                 .unwrap_or(defaults.data_dir),
+            address_points: var("GEORS_ADDRESS_POINTS")
+                .map(PathBuf::from)
+                .unwrap_or(defaults.address_points),
             bind: var("GEORS_BIND").unwrap_or(defaults.bind),
             watch_secs: number("GEORS_WATCH_SECS")?.unwrap_or(defaults.watch_secs),
             log: var("GEORS_LOG")
@@ -185,6 +197,10 @@ mod tests {
         let c = Config::default();
         assert_eq!(c.bind, "0.0.0.0:2323");
         assert_eq!(c.data_dir, PathBuf::from("/data"));
+        assert_eq!(
+            c.address_points,
+            PathBuf::from("/data/address_points/address_points.bin")
+        );
         assert_eq!(c.batch_max, 50);
         assert_eq!(c.batch_concurrency, 8);
         assert!(c.check().is_ok());
