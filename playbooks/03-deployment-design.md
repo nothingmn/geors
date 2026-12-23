@@ -87,6 +87,71 @@ per country, but keep the habit). `--importance` is applied per import and store
 only affects import, needs a re-import to change, and is applied to both sources so country rankings
 stay comparable. Download it with `curl -LO -A "geors" https://nominatim.org/data/wikimedia-importance.csv.gz`.
 
+## A second data source: the Statistics Canada National Address Register (added 2026-12-22)
+
+The OSM import answers with what a mapper recorded. In Canada that is often nothing at a house: at
+the operator's own pin the live `/v1/reverse` answered `city: Burnaby, state: British Columbia` with
+no street and no house number, because the nearest mapped OSM address point was 154 m away. The
+register fills that hole with an authoritative civic address, and it is the **only** data source in
+this stack that does not come from Geofabrik.
+
+| | |
+|---|---|
+| What | **National Address Register**, Statistics Canada |
+| Edition | **June 2026 (`2026-06`)** |
+| Download | `https://www150.statcan.gc.ca/n1/pub/46-26-0002/2022001/202606.zip` — **1,665,944,959 bytes** |
+| Shape | a ZIP of per-province CSV pairs (address + location) joined on a location key: civic number and suffix, official street name, type and direction, sub-address, and a georeferenced point (building point where the register has one, else the blockface's representative point) |
+| Imported | **17,362,476 address rows → 17,297,393 placed points**, 50.5 s (36.6 s parse, 13.9 s write) |
+| Built index | `~/geo/data/address_points/address_points.bin`, **1,257,007,936 bytes (1.17 GiB)**, `sha256 129ee754…c86061`, owner `65532` |
+| Serving cost | read into memory at startup: RSS ≈ **1.21 GiB**. No query-time cost measured (median 5.06 ms after against 5.30 ms before, §17.18 of `05-api-reference.md`) |
+| Licence | **Statistics Canada Open Licence** — attribution required, see below |
+
+**Why it is its own file and not a geors partition.** geors' data directory belongs to the imports and
+is replaced wholesale on a new generation; the register index is built once per edition and swapped on
+its own. So it sits beside them — `~/geo/data/address_points/` (still under `/data`, so still on the
+persistent bind mount and still covered by the read-only container mount) — and the sidecar re-stats it
+on the same 5 s tick that watches `GENERATION`. A rebuilt index is picked up without a restart; a
+deleted one unloads and `address_point` becomes `null`; a corrupt one keeps the previous index and
+logs one warning.
+
+**Import and rebuild, as run on donatello 2026-12-22** (from `~/geo/sidecar-work`, the fork's own
+`nar-build` binary — no server change, no image rebuild):
+
+```sh
+cargo build --release --locked --bin nar-build
+mkdir -p /tmp/nar-build ~/geo/data/import/nar/extracted
+cp target/release/nar-build /tmp/nar-build/nar-build
+unzip -o -q ~/geo/data/import/nar/202606.zip -d ~/geo/data/import/nar/extracted
+
+docker run --rm \
+  -v /tmp/nar-build:/bin/nar-build:ro \
+  -v ~/geo/data/import/nar/extracted:/csv:ro \
+  -v ~/geo/data/address_points:/out \
+  --user 65532:65532 \
+  rust:1-slim-bookworm /bin/nar-build /csv /out/address_points.bin --edition 2026-06
+```
+
+Points per province, measured from that run: ON 6,218,990 · QC 4,566,946 · BC 2,365,935 · AB 1,891,707 ·
+MB 564,520 · NS 537,025 · SK 418,632 · NB 399,244 · NL 213,232 · PE 86,373 · YT 18,522 · NT 11,982 ·
+NU 4,285. The 65,083 rows dropped had no point at all; none was dropped for a missing location, a
+malformed row or an out-of-range coordinate.
+
+**Not wired into `update.sh`.** The weekly job updates the OSM imports and nothing else, so the register
+is refreshed by hand — the command above, then the 5 s tick picks it up. Wiring it in is a separate
+change: it needs a check for a newer edition, a download that survives an interruption (there is no
+resume in geors' downloader and this file is 1.6 GB), and the same fold-in verification the OSM path
+has. Until then a stale register answers with a stale `source` string, which is honest about its
+edition.
+
+**Licence — Statistics Canada Open Licence, attribution required.** Wherever an address from this
+register is shown or passed on, carry:
+
+> Adapted from Statistics Canada's National Address Register, 2026-06. This does not constitute an
+> endorsement by Statistics Canada of this product.
+
+The API's `address_point.source` (`"StatsCan NAR 2026-06"`) names the edition so a consumer can build
+that line itself.
+
 ## Timezone — settled 2026-12-21
 
 Host donatello is already `America/Vancouver` (`/etc/timezone` and `/etc/localtime` → Vancouver,

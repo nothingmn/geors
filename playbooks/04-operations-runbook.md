@@ -7,6 +7,11 @@ with the same `generation`, `/v1/categories` answering 114 terms, and a grep of 
 for coordinate pairs returning 0 hits). Replace each "TODO" with the command that was actually run and
 the output that was actually seen; do not write a step here before running it.
 
+**Since then (2026-12-22):** the sidecar also serves an **address point** from a local Statistics
+Canada register index, `/v1/reverse` gained that member, the suite is **126 tests**, and the deploy
+block below names the image that shipped it. The register is a second data source with its own refresh
+procedure — "Refreshing the address register", below — which `update.sh` does **not** cover.
+
 ## Commands reference (run on donatello 2026-12-21)
 
 ```sh
@@ -49,24 +54,92 @@ curl -s 'http://10.0.0.242:2322/nearest?lat=49.2827&lon=-123.1207&layers=poi&osm
       in Vancouver BC, one in Calgary AB, one in Seattle WA, one in Portland OR, one in Los Angeles CA.
 - [ ] Serving survives an update: run `geors update --force` and confirm `/status` generation changes
       with no request errors.
+- [ ] The **address register** is loaded: `docker logs geors-sidecar-1 2>&1 | grep 'loaded the address
+      register'` names the edition and the count, and
+      `curl -s 'http://10.0.0.242:2323/v1/reverse?lat=49.2640&lon=-122.9740'` answers an
+      `address_point` (6269 Broadway, Burnaby, V5B 2Y3, ~15.8 m at the 2026-06 edition). A `null`
+      `address_point` at a Canadian street address means the index is missing or unreadable, not that
+      the street has no houses — see "Refreshing the address register".
 
-## The deployed state, 2026-12-21 13:2x MST
+## The deployed state, 2026-12-22 19:2x MST (the address-register deploy)
 
-Everything below was read or run on donatello that afternoon. It is the state the rest of this
+Everything below was read or run on donatello in that window. It is the state the rest of this
 runbook assumes; re-read it before quoting any of it.
 
 | What | Value |
 |---|---|
-| `feat/sidecar` on donatello (`git -C ~/geo/geors rev-parse HEAD`) | **`03a48f5`** — equal to `origin/feat/sidecar` |
-| sidecar image | `sha256:36a0ef6d2e5eff1ba72a1e12c277d1d830653a2403ae5c5fbac73046b331b686` (`geors-sidecar:local`, short id `36a0ef6d2e5e`) |
-| rollback tag kept | `geors-sidecar:rollback-20261221-1314` = `f9a68c0e7291` |
-| engine image | `geors:local` = `be19cfea4f5b` |
+| sidecar image built from | **`ade0aba`** (`ade0aba6be9f28ba52d1eab0b445a1490628429c`) on `feat/sidecar`, in `/home/robchartier/geo/sidecar-work`, pushed to `origin` |
+| sidecar image | `sha256:c955265fcd96116cb359a6ee3399c17b15c51b60ae20d22f51973f1ad44194e5` (`geors-sidecar:local`, short id `c955265fcd96`) |
+| rollback tag kept | `geors-sidecar:rollback-20261222-1924` = `sha256:36a0ef6d2e5e…` — the image that served before this deploy |
+| engine image | `geors:local` = `be19cfea4f5b` (**unchanged**) |
 | generation | **`1797874200.550951907`**, equal on `:2322` and `:2323` |
+| `loaded_unix` | **`1797992718`** (on both; the sidecar re-read the data on this deploy) |
 | partitions | `ca` 40,548,834 · `fr` 4,307 · `us` 49,729,495 |
-| engine process | `StartedAt 2026-12-21T17:34:18Z` — the engine was **not** restarted by this deploy |
-| sidecar process | `StartedAt 2026-12-21T20:17:53Z`, `RestartCount 0` |
+| engine process | `StartedAt 2026-12-21T20:20:33.396Z` — the engine was **not** restarted by this deploy |
+| sidecar process | `StartedAt 2026-12-23T02:25:17.428Z`, `RestartCount 0` |
+| address register loaded | edition **`2026-06`**, **17,297,393** points, index `1.17 GiB`, `source="StatsCan NAR 2026-06"` |
+| `/data` | still mounted `:ro`; the register index is inside it |
 
-**One real `update.sh` run**, 13:19:33–13:19:34 MST, exit 0 — the first time the weekly job ran end
+The `~/geo/geors` checkout on the host was **not** re-read in this pass, so this table names the commit
+the image was built from rather than claiming a host HEAD. The drift check below asks the host for its
+own HEAD, which is the comparison that matters for the deploy files — and `ade0aba` changed none of
+them.
+
+## Refreshing the address register — a manual job, and that is the current state
+
+**`update.sh` does not touch the register.** The weekly job updates the OSM imports only, so a new
+Statistics Canada edition waits until someone runs this. It is deliberately not wired in yet: it needs
+a check for a newer edition, a 1.6 GB download with no resume in geors' downloader, and its own fold-in
+verification.
+
+The register is the **National Address Register**, Statistics Canada, **June 2026** edition
+(`202606.zip`, 1,665,944,959 bytes, `https://www150.statcan.gc.ca/n1/pub/46-26-0002/2022001/202606.zip`).
+Rebuild the index on donatello, from `~/geo/sidecar-work`:
+
+```sh
+cargo build --release --locked --bin nar-build
+mkdir -p /tmp/nar-build ~/geo/data/import/nar/extracted
+cp target/release/nar-build /tmp/nar-build/nar-build
+unzip -o -q ~/geo/data/import/nar/202606.zip -d ~/geo/data/import/nar/extracted
+
+docker run --rm \
+  -v /tmp/nar-build:/bin/nar-build:ro \
+  -v ~/geo/data/import/nar/extracted:/csv:ro \
+  -v ~/geo/data/address_points:/out \
+  --user 65532:65532 \
+  rust:1-slim-bookworm /bin/nar-build /csv /out/address_points.bin --edition 2026-06
+```
+
+The measured run took **50.5 s** (36.6 s parse, 13.9 s write) for **17,362,476 rows → 17,297,393
+points**, and wrote **1,257,007,936 bytes** at
+`~/geo/data/address_points/address_points.bin`. Nothing needs restarting afterwards: the sidecar
+re-stats the file on its 5 s tick, logs `loaded the address register … count=… source=… edition=…`,
+and swaps it in. **Verify it took** — the log line and one live hit:
+
+```sh
+docker logs --since 2m geors-sidecar-1 2>&1 | grep 'loaded the address register'
+curl -s 'http://127.0.0.1:2323/v1/reverse?lat=49.2917124&lon=-123.1385431' |
+  python3 -c 'import json,sys; print(json.load(sys.stdin)["address_point"]["source"])'
+```
+
+Three failure modes and what they look like: a **missing** file unloads the index and `address_point`
+goes `null` everywhere (the log says the register is gone); a file that **does not parse** keeps the
+previous index and logs one warning, and the tick will not retry until the file changes again; a file
+owned by the wrong user simply cannot be read, which looks like the second case. Check ownership first —
+the output must be `65532:65532`, like the rest of `/data`.
+
+**Licence — carry this line wherever a register address is shown:** the data is under the
+**Statistics Canada Open Licence**, and the attribution is
+
+> Adapted from Statistics Canada's National Address Register, 2026-06. This does not constitute an
+> endorsement by Statistics Canada of this product.
+
+The `source` member of every `address_point` (`"StatsCan NAR 2026-06"`) is the same attribution in
+machine-readable form, so a consumer can build the line without being told the edition separately.
+
+## The one real `update.sh` run, and what it proves
+
+**Run 2026-12-21 13:19:33–13:19:34 MST, exit 0** — the first time the weekly job ran end
 to end. It was a quiet week, and the log says so:
 
 ```
@@ -236,13 +309,20 @@ git show "$(git rev-parse HEAD)~1:deploy/docker-compose.yml" > ~/geo/deploy/dock
 cd ~/geo/deploy && docker compose up -d --no-deps sidecar
 ```
 
-**(b) Swap the image back** to the tag the deploy kept:
+**(b) Swap the image back** to the tag the last deploy kept — for the 2026-12-22 deploy that is
+`geors-sidecar:rollback-20261222-1924`:
 
 ```sh
-docker tag geors-sidecar:rollback-20261221-1314 geors-sidecar:local
+docker tag geors-sidecar:rollback-20261222-1924 geors-sidecar:local
 docker compose up -d --no-deps sidecar
 curl -s http://127.0.0.1:2323/status        # ok, and the same generation
 ```
+
+`docker image ls geors-sidecar` names the tag a deploy actually left behind; read it rather than
+trusting this line, because a later deploy moves it. **Rolling back to an image built before
+`ade0aba` also rolls back the address register**: that image has no `address_point` member at all, so
+a consumer reading the member gets nothing rather than `null`. The register index file itself stays
+where it is and is harmless to the older image.
 
 **Rehearsed 2026-12-21 13:21:30 MST, on the serving image, with nothing at stake:**
 

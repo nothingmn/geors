@@ -71,7 +71,7 @@ Routes (query params unless noted):
 | `GET /v1/nearby` | `lat`, `lon`, `radius` (m, ≤5000), `category` (term or `osm_key:value`), `open_now` (bool, default false), `limit` (default 20, max 100), `page` cursor (opaque, from previous response) | `{results:[place...], next_cursor: string|null, total_returned: n}` sorted by `distance_m` asc |
 | `GET /v1/nearest` | `lat`, `lon`, `of` (text: brand or category term), `kind` (`brand|category|any`, default any), `count` (default 3, max 20), `max_radius` (m, default 20000, **max 100000**), `open_now` | `{results:[place...], radius_used_m: n`} sorted by distance |
 | `GET /v1/geocode` | `q`, `country` (optional, alpha-2), `near_lat`, `near_lon`, `limit` (default 1, max 20) | `{results:[{formatted_address, housenumber, street, city, county, state, postcode, country, country_code, lat, lon, type, importance, score, osm_type, osm_id}]}` |
-| `GET /v1/reverse` | `lat`, `lon`, `radius` (m, default 1000) | `{address: {...structured...}, places:[place...]}` — best address plus nearby named places |
+| `GET /v1/reverse` | `lat`, `lon`, `radius` (m, default 1000) | `{address: {...structured...}, address_point: {...}\|null, places:[place...]}` — best address, the nearest **Statistics Canada register** point within 50 m (or null), plus nearby named places |
 | `GET /v1/place/{osm_type}/{osm_id}` | — | `{place: place}` (404 if unknown) |
 | `GET /v1/regions` | `lat`, `lon` | `{regions:[{layer, name, country_code}]}` district→country, most specific first |
 | `GET /v1/search/within` | `q` or `category`, `state` (or `country`), `lat`,`lon`,`radius` or `bbox`, `open_now`, `limit` (default 20, max 100), `page` cursor | `{results:[place...], next_cursor}` — province filter applied |
@@ -185,17 +185,40 @@ Each is implemented, not proposed; the code is in `sidecar/crates/geors-sidecar/
 15. **The sidecar has its own Cargo workspace and lockfile** (`sidecar/Cargo.lock`), pinned to
     the same axum 0.8.9 / tokio 1.53 / tower-http 0.7 as the root workspace, so the image build
     is reproducible and the two workspaces cannot drift into duplicate dependency trees.
+16. **`address_point` comes from a local Statistics Canada register index — no query-time
+    outbound call** (2026-12-22, branch `feat/sidecar`). `/v1/reverse` gains one member between
+    `address` and `places`: the nearest point of the **National Address Register, 2026-06
+    edition**, **within a fixed 50 m** of the query coordinate, else `null`. The index is a
+    single 1.17 GiB file read into memory at startup (`GEORS_ADDRESS_POINTS`, default
+    `/data/address_points/address_points.bin`), so the answer is a binary search in-process: no
+    geocoder, no rate limit, nothing to be down. A missing file is not an error — the member is
+    `null` everywhere until a file appears, and the 5 s reload tick picks up a rebuilt one without
+    a restart. **Tie-break is deterministic**: equal distances keep the earlier record in an index
+    sorted by latitude then longitude with a stable sort. **It is not the map's address and must
+    not be presented as one**: measured at 49.2917124,-123.1385431 the map answers 1906 Haro
+    Street at 0.0 m while the register's nearest point is 1918 Haro Street at 21.4 m, so the two
+    legitimately name different houses and a consumer showing both must label them. Field names
+    mirror `address` (`county` is always `null` — the register has no county), street types are
+    expanded to words and French forms are kept verbatim, and `source` carries the edition
+    (`"StatsCan NAR 2026-06"`). **Licence: Statistics Canada Open Licence** — carry *"Adapted from
+    Statistics Canada's National Address Register, 2026-06. This does not constitute an
+    endorsement by Statistics Canada of this product."* wherever the address is shown. The raw
+    `/reverse` on `:2323` carries the same object as a GeoJSON foreign member; the engine on
+    `:2322` is unchanged. The register is **not** refreshed by `update.sh` yet: a new edition is a
+    manual `nar-build` rebuild (`05-api-reference.md` §17.1).
 
-## Status (2026-12-21)
+## Status (2026-12-21, updated 2026-12-23)
 
 - Shape recorded; sidecar **built and tested** on `feat/sidecar`; the .NET client dispatched
   in parallel on its own branch.
 - The `/v1` surface is folded into `05-api-reference.md` §17 (same commit as the code).
-- 85 tests pass (`cargo test`), `cargo clippy --all-targets` is clean, and the distroless image
-  builds and runs — verified serving 503/`no_data`/114 categories against an empty data
+- 85 tests passed at the first build (`cargo test`), `cargo clippy --all-targets` was clean, and the
+  distroless image built and ran — verified serving 503/`no_data`/114 categories against an empty data
   directory, not against imported data.
-- **Live server not serving: no partition has been imported** on 10.0.0.242 (the data directory
-  holds only `import/`), so no `/v1` response against `ca`/`us` has been observed and the
-  examples in §17 are contract-and-fixture, not captured output.
-- Still to do outside this branch: the compose entry in `~/geo/deploy` (port 2323, `/data`
-  read-only), and a sampling pass over real `opening_hours` values once data is in.
+- **Now live on 10.0.0.242 with data**: `ca`/`fr`/`us` imported, `/v1` answering against the real
+  index since 2026-12-21 13:2x MST, and the register-backed `address_point` shipped on 2026-12-22
+  (commit `ade0aba`, image `c955265fcd96…`, 126 tests). The live readings — the two Haro Street
+  houses, the Burnaby hit, the three null cases, the before/after latency — are in
+  `05-api-reference.md` §17.18; the deployed state is in `04-operations-runbook.md`.
+- Still to do outside this branch: the register refresh inside `update.sh` (today a manual
+  `nar-build`, §17.1), and a sampling pass over real `opening_hours` values.

@@ -49,6 +49,15 @@ One caveat, marked where it appears:
 
 A second host, 10.0.0.177 (robs-garage-floater), is not part of this service.
 
+**The address register is not part of this service.** The **Statistics Canada National Address
+Register** (June 2026 edition) is loaded by the *sidecar* on `:2323`, and it is what puts an
+`address_point` on that service's `/reverse` (§17.8). The engine here has no register and returns no
+such member: everything in §0–§16 describes it unchanged. The register is published under the
+**Statistics Canada Open Licence**, and any surface that shows one of its addresses must carry:
+
+> Adapted from Statistics Canada's National Address Register, 2026-06. This does not constitute an
+> endorsement by Statistics Canada of this product.
+
 ---
 
 ## 1. Transport and conventions
@@ -307,6 +316,28 @@ missing one is `'lat' and 'lon' are required` with 400 (`params.rs:96-98,192`).
 
 `q`, `bbox` and `autocomplete` are not parameters of this route and are **silently ignored** if
 sent.
+
+**On the sidecar's `:2323` this route carries one extra member.** The same `/reverse`, answered by
+`geors-sidecar`, returns the identical `FeatureCollection` with a **foreign member `address_point`** at
+the top level, beside `features` — the civic address from the Statistics Canada register within 50 m
+of the coordinate, or `null` when none is (and `null` when no register is loaded):
+
+```json
+{
+  "type": "FeatureCollection",
+  "features": [ { "..." : "unchanged, as §4.1" } ],
+  "address_point": {"housenumber": "1918", "street": "Haro Street", "unit": "101",
+                    "city": "Vancouver", "county": null, "state": "British Columbia",
+                    "postcode": "V6G 1H6", "country": "Canada", "country_code": "ca",
+                    "lat": 49.291842, "lon": -123.138762, "distance_m": 21.4,
+                    "source": "StatsCan NAR 2026-06"}
+}
+```
+
+A GeoJSON consumer that does not know the member ignores it, which is why the raw contract stays
+backwards compatible; the member's own rules are in §17.8. **The engine on `:2322` is unchanged**: it
+has no register and returns no `address_point`, and nothing about the example below changes. The one
+other difference on that port is the error body (§17.16).
 
 ### 4.1 Worked example
 
@@ -1733,7 +1764,9 @@ surfaces over it:
 partition built with `geors_index::write_partition_from_places` (the helper geors' own
 integration tests use) — not against a mock. The examples marked *(observed)* were captured
 from the built image; the rest are composed from the code and the fixtures, because no
-partition has been imported yet (§17.18).
+partition had been imported yet when §1–§17 were first written (§17.18). **`address_point`
+(§17.8) and the register facts in §17.1 were added 2026-12-22** against commits `9442794` and
+`ade0aba` on the same branch, and every value in them is a live reading from `10.0.0.242`.
 
 ### 17.1 Operational facts
 
@@ -1745,7 +1778,8 @@ partition has been imported yet (§17.18).
 | CORS | Permissive, as geors has it. |
 | Image | `geors-sidecar:local`, multi-stage: `rust:1-slim-bookworm` → `gcr.io/distroless/cc-debian12:nonroot` (`sidecar/Dockerfile`). No shell, no tzdata (the timezone database is compiled in). |
 | Data | `/data`, mounted **read-only** (`:ro` — live since commit `4112988`, installed 13:17 MST 2026-12-21). The service never writes to it, and the container now cannot. |
-| Reload | Polls `/data/GENERATION` every 5 s and swaps in a new import without a restart (`src/state.rs`, `AppState::refresh`). |
+| Reload | Polls `/data/GENERATION` every 5 s and swaps in a new import without a restart (`src/state.rs`, `AppState::refresh`). The same tick re-stats the address-register index (below). |
+| Address register | A local index of the **Statistics Canada National Address Register**, edition **2026-06**, read into memory at startup and used by `/v1/reverse` (§17.8). `GEORS_ADDRESS_POINTS`, default **`/data/address_points/address_points.bin`**. |
 | Readiness | Before a partition is loaded, `/v1` answers **503** and `/status` answers `"status": "no_data"`. The process starts anyway and retries, so it does not crash-loop behind a running import. |
 | Metrics | `GET /metrics`, Prometheus text; the geors metric names plus `v1_*` endpoint labels (`src/metrics.rs`). |
 
@@ -1770,6 +1804,69 @@ READ-ONLY
 `docker inspect geors-sidecar-1 --format '{{range .Mounts}}{{.Destination}} RW={{.RW}} {{end}}'`
 agrees — `/data RW=false`. Either is enough on its own; both together are what "the container cannot
 write to the data" means.
+
+**The address register, as an operational fact.** The file is not one of geors' imports: it is
+**`address_points.bin`, 1,257,007,936 bytes (1.17 GiB)**, at `~/geo/data/address_points/address_points.bin`
+on donatello (`/data/address_points/address_points.bin` in the container), owner `65532`, so the
+read-only mount already lets the service read it and nothing else write it,
+`sha256 129ee754b680639b46f5174c2b6f08988d2ce9239069535766cda58178c86061`. It is read **once at
+startup** — not memory-mapped, read into memory — and the service's RSS goes to about **1.21 GiB** as a
+result. Its own log line names what it loaded:
+
+```
+loaded the address register … count=17297393 source="StatsCan NAR 2026-06" edition="2026-06"
+```
+
+Behaviour on the 5 s tick, all three cases measured or read from `src/state.rs`:
+
+| The file… | What happens |
+|---|---|
+| changed (length or mtime) | **reloaded**, and the new index replaces the old one |
+| missing | **unloaded**: `address_point` becomes `null` everywhere on `/v1/reverse` and on the raw `/reverse`, rather than answering from a stale index |
+| present but does not parse | the **previous index is kept** and one warning is logged; the tick does not retry until the file changes again |
+
+A missing or unparsable register is **never** a startup failure — the sidecar serves everything else
+and `/v1/reverse` answers with `address_point: null` (§17.8).
+
+**Rebuilding the index by hand.** `nar-build` is a second binary in the sidecar crate. The register is
+a 1,665,944,959-byte ZIP of per-province CSV pairs; extract it, build, and the file is written where the
+service expects it:
+
+```sh
+# on donatello, from ~/geo/sidecar-work
+cargo build --release --locked --bin nar-build
+mkdir -p /tmp/nar-build ~/geo/data/import/nar/extracted
+cp target/release/nar-build /tmp/nar-build/nar-build
+unzip -o -q ~/geo/data/import/nar/202606.zip -d ~/geo/data/import/nar/extracted
+
+docker run --rm \
+  -v /tmp/nar-build:/bin/nar-build:ro \
+  -v ~/geo/data/import/nar/extracted:/csv:ro \
+  -v ~/geo/data/address_points:/out \
+  --user 65532:65532 \
+  rust:1-slim-bookworm /bin/nar-build /csv /out/address_points.bin --edition 2026-06
+```
+
+That is the command as it was run — the binary mounted through `/tmp/nar-build`, `--user 65532:65532` so
+the output belongs to `65532` like the rest of `/data`. The run overwrites the index in place; the
+service picks the new file up on its next 5 s tick, with no restart and no request error.
+
+The import measured **17,362,476 address rows → 17,297,393 placed points in 50.5 s** (36.6 s parse,
+13.9 s write), dropping 65,083 rows with no point — and none for a missing location, a malformed row
+or an out-of-range coordinate. Points per province: ON 6,218,990 · QC 4,566,946 · BC 2,365,935 ·
+AB 1,891,707 · MB 564,520 · NS 537,025 · SK 418,632 · NB 399,244 · NL 213,232 · PE 86,373 · YT 18,522 ·
+NT 11,982 · NU 4,285. **The index is not refreshed by `update.sh` yet**: the weekly job updates the OSM
+imports only, so a new register edition is a manual rebuild of the steps above followed by the 5 s
+reload.
+
+**Licence — carry this line wherever this data is named or shown.** The register is published under the
+**Statistics Canada Open Licence**, which requires attribution. The attribution to carry is:
+
+> Adapted from Statistics Canada's National Address Register, 2026-06. This does not constitute an
+> endorsement by Statistics Canada of this product.
+
+Source: `https://www150.statcan.gc.ca/n1/pub/46-26-0002/2022001/202606.zip`. `source` on every
+`address_point` (`"StatsCan NAR 2026-06"`) is the machine-readable half of that attribution.
 
 ### 17.2 Conventions
 
@@ -1953,19 +2050,88 @@ Response: `{"results": [place...], "radius_used_m": 500.0}`.
 | Parameter | Type | Default | Notes |
 |---|---|---|---|
 | `lat`, `lon` | number | **required** | |
-| `radius` | number | 1000 | metres, at most 50000 |
+| `radius` | number | 1000 | metres, at most 50000. Governs `address` and `places`; `address_point` has its own fixed 50 m rule |
 
 ```json
-{"address": {"housenumber": "12", "street": "Main St", "unit": null, "city": "Vancouver",
-             "county": "Greater Vancouver", "state": "British Columbia", "postcode": "V5H",
-             "country": "Canada", "country_code": "ca"},
+{"address": {"housenumber": "1906", "street": "Haro Street", "unit": null, "city": "Vancouver",
+             "county": "Metro Vancouver Regional District", "state": "British Columbia",
+             "postcode": null, "country": "Canada", "country_code": "ca"},
+ "address_point": {"housenumber": "1918", "street": "Haro Street", "unit": "101",
+                   "city": "Vancouver", "county": null, "state": "British Columbia",
+                   "postcode": "V6G 1H6", "country": "Canada", "country_code": "ca",
+                   "lat": 49.291842, "lon": -123.138762, "distance_m": 21.4,
+                   "source": "StatsCan NAR 2026-06"},
  "places": [ {"..." : "place objects, nearest first"} ]}
 ```
 
 - `address` is the structured address of the **nearest** result; `null` when nothing is within
   the radius (an open field, the ocean).
+- `address_point` is the civic address from the **Statistics Canada National Address Register**:
+  the nearest register point **within 50 m** of the query coordinate, or `null`. It sits between
+  `address` and `places`, and is present on every response — `null` is an answer, not an omission.
 - `places` is the same query's results as place objects — up to 10 (`GEORS_REVERSE_LIMIT`).
   It is one engine call, not two: the address is the first row of the list.
+
+**`address_point`'s members**, in the order they appear, mirroring the `address` object so a consumer
+can hand it over unchanged:
+
+| Member | Type | Contents |
+|---|---|---|
+| `housenumber` | string\|null | the register's civic number **with its suffix**: `CIVIC_NO` + `CIVIC_NO_SUFFIX` (`"12"`, `"12A"`) |
+| `street` | string\|null | the official street name with its type expanded to a word and its direction kept (`"Haro Street"`, `"West Georgia Street"`); see the mapping below |
+| `unit` | string\|null | `APT_NO_LABEL` — the sub-address, when the register carries one (`"101"`) |
+| `city` | string\|null | the census-subdivision name (`CSD_ENG_NAME`), else the mailing municipality title-cased (`MAIL_MUN_NAME`) |
+| `county` | **always `null`** | the register has no county field; the member exists so the object has the same shape as `address` |
+| `state` | string\|null | the province's full name (`"British Columbia"`), matching `address.state` |
+| `postcode` | string\|null | formatted as Canada Post writes it, `"V6G 1H6"` — not the register's compact `V6G1H6` |
+| `country` | string\|null | `"Canada"` — the register is Canada-only |
+| `country_code` | string, always present | `"ca"` |
+| `lat`, `lon` | number | the register point's own coordinate, not the query's. A building point where the register has one, else the blockface's representative point |
+| `distance_m` | number | metres from the query coordinate to that point, one decimal |
+| `source` | string, always present | the register edition, `"StatsCan NAR 2026-06"`. Show it; it is the licence attribution in machine-readable form (§17.1) |
+
+**The 50 m rule is fixed and is not the `radius` parameter.** `address` and `places` search the
+`radius` the caller sends; `address_point` is either within 50 m of the coordinate or it is `null`. A
+`radius=5000` request does **not** widen it, and a `radius=10` request does not narrow it. The number
+is `MAX_DISTANCE_M` in `src/nar.rs` and it is the whole point of the member: a register point further
+than 50 m is a different building, and naming it would be worse than saying nothing.
+
+**Street types are expanded, not passed through.** `OFFICIAL_STREET_NAME` + the type + the direction
+becomes one string, with these abbreviations turned into words: `AVE`→Avenue, `ST`→Street, `RD`→Road,
+`DR`→Drive, `LN`/`LANE`→Lane, `PL`→Place, `CRES`→Crescent, `CRT`/`CT`→Court, `WAY`→Way, `HWY`→Highway,
+`BLVD`→Boulevard, `TERR`→Terrace, `PKWY`→Parkway, `SQ`→Square, `CIR`→Circle, `RTE`→Route. Anything else
+is kept verbatim — including the French forms (`RUE`, `AV`, `BOUL`, `CH`), which is the honest answer
+for a register that is bilingual rather than a guess at a translation.
+
+**Tie-break: strictly nearest, and deterministic.** Equal distances keep the **earlier record in the
+index**, and the index is written sorted by latitude then longitude with a stable sort, so the same
+query on the same file always answers with the same point. There is no random or hash-ordered
+comparison to depend on, and a rebuilt index of the same edition reproduces the same order.
+
+**`address_point` may name a different building than `address` — read both, assume neither.** Measured
+at `49.2917124,-123.1385431`: `address` is **1906 Haro Street** at 0.0 m, while `address_point` is
+**1918 Haro Street** at 21.4 m. The 1906 register point does exist; it sits 7.8 m from a nearby probe
+point and about 30 m from this query, so the register's nearest point to *this* coordinate is the
+neighbouring building. The member means "the nearest register point", is computed from the register
+alone, and knows nothing about what OpenStreetMap has at that coordinate. A consumer that wants the
+map's address reads `address`; one that wants a civic number reads `address_point`; one that shows
+both must label them, because they can disagree by a house.
+
+**The same member on the raw route, and where you will not find it.** `GET :2323/reverse` — the
+sidecar's proxy of geors' own route — carries `address_point` as a **GeoJSON foreign member** at the
+top level of the `FeatureCollection`, beside `features` (§4). `POST /v1/batch` items with
+`"op": "reverse"` inherit it unchanged, because they run the same handler. The **engine on `:2322` is
+unchanged** and has no `address_point` anywhere.
+
+**No outbound call.** The lookup is a binary search over a local index already in memory. `/v1/reverse`
+makes no network request for it, cannot be slowed by one, and does not depend on any service being up
+— see §17.1 for the file, the environment variable and what happens when it is missing.
+
+**Licence.** The data is the Statistics Canada National Address Register, June 2026 edition, under the
+**Statistics Canada Open Licence**. Any surface that shows this address must carry:
+
+> Adapted from Statistics Canada's National Address Register, 2026-06. This does not constitute an
+> endorsement by Statistics Canada of this product.
 
 ### 17.9 `GET /v1/place/{osm_type}/{osm_id}`
 
@@ -2164,11 +2330,14 @@ are the routes of §1–§15, answered in-process by the same library calls
 parameters, same defaults, same limits, same GeoJSON bodies, same feature properties — a
 client of the geors server needs only the port changed.
 
-Two differences, both deliberate:
+Three differences, all deliberate:
 
 - **The error body** is the sidecar's `{"error": {"code", "message"}}` (with 400 and 502 where
   geors answers 400 and 500), not geors' `{"error": "..."}`. Everything else about a failure —
   which input causes it, the message text — is unchanged.
+- **`/reverse` carries one extra member**: `address_point`, a GeoJSON foreign member at the top
+  level of the `FeatureCollection` (§4, §17.8). `null` when no register point is within 50 m or no
+  register is loaded; the `features` array is byte-for-byte what geors would answer.
 - **`/status` always answers.** geors cannot start without data; this service can, so before
   the first partition is loaded `/status` returns `200` with `"status": "no_data"` and
   `"partitions": []` rather than a connection failure. Use it as the readiness probe.
@@ -2246,6 +2415,39 @@ answering `ok` on `:2322` and `:2323` with the same `generation`):
   proof of any repair is a pinned-clock test, and a live curl is corroboration with its hour
   recorded *(observed 2026-12-21, twice, unchanged code)*.
 
+**Verified against the live deployment — the address register and `address_point`** (2026-12-22
+19:25–19:27 MST, `10.0.0.242`, deployed image `sha256:c955265fcd96…` from commit `ade0aba`, sidecar
+`StartedAt 2026-12-23T02:25:17.428Z`):
+
+- **A register address on a real street**, `curl :2323/v1/reverse?lat=49.2917124&lon=-123.1385431
+  *(observed)*: `address` unchanged — 1906 Haro Street, Vancouver, British Columbia, `postcode: null`;
+  `address_point` `{"housenumber": "1918", "street": "Haro Street", "unit": "101", "city": "Vancouver",
+  "county": null, "state": "British Columbia", "postcode": "V6G 1H6", "country": "Canada",
+  "country_code": "ca", "lat": 49.291842, "lon": -123.138762, "distance_m": 21.4,
+  "source": "StatsCan NAR 2026-06"}`. **The two name different houses**, which is the caveat in §17.8
+  measured rather than argued: 1906 at 0.0 m from the map, 1918 at 21.4 m from the register.
+- **A real hit where the map has nothing**: `49.2640,-122.9740` (Burnaby) answered `address_point`
+  **6269 Broadway, Burnaby, V5B 2Y3, at 15.8 m** *(observed)*. This is the case the member exists for.
+- **The null cases, all three** *(observed)*: Burrard Inlet `49.3100,-123.1600` → `null`; English Bay
+  `49.2850,-123.1500` → `null` (and `address` still answers with the city, as before); Seattle
+  `47.6062,-122.3321` → `null` **with the key present**, which is the Canada-only rule answering
+  honestly rather than erroring.
+- **The raw route carries it**: `:2323/reverse` returned the `FeatureCollection` with the same object
+  as the foreign member, and a `POST /v1/batch` reverse item returned the same `address_point`
+  *(observed)*.
+- **No latency regression**: twenty calls from the workstation before the deploy (19:13 MST) were
+  median **5.30 ms**, p90 **12.30 ms**; after it (19:27 MST) median **5.06 ms**, p90 **6.70 ms** (min
+  4.67, max 7.93). The register read adds memory to the process, not time to the request path.
+- **The deploy is the one that added it**: commit `ade0aba6be9f28ba52d1eab0b445a1490628429c` on
+  `feat/sidecar`, image `sha256:c955265fcd96116cb359a6ee3399c17b15c51b60ae20d22f51973f1ad44194e5`,
+  rollback tag `geors-sidecar:rollback-20261222-1924` (`sha256:36a0ef6d2e5e…`). Sidecar
+  `StartedAt 2026-12-23T02:25:17.428Z`; **the engine was not restarted** and kept
+  `StartedAt 2026-12-21T20:20:33.396Z`. Generation `1797874200.550951907` on **both** ports,
+  `loaded_unix 1797992718`, `/status` `ok`, `RestartCount 0`, `/data` still `ro`. A grep of the
+  sidecar's logs for every coordinate queried in this pass returned **0 hits**.
+- **126 tests pass**: 89 library tests (24 of them the register importer and index), 10 `nar-build`
+  tests, 27 API tests.
+
 **Not verified:**
 
 - **Ranking quality and latency on the real index.** The readings above are single probes at one
@@ -2268,6 +2470,16 @@ answering `ok` on `:2322` and `:2323` with the same `generation`):
   multi-zone country outside those three gets its country's default zone, which may be an hour
   or more off.
 - **Throughput under concurrency** is unmeasured: no load test has been run on this service.
+- **The register's own accuracy, and its stability across editions.** One edition (`2026-06`) has been
+  imported and no second one compared. The import drops a row with no point (65,083 of 17,362,476), but
+  how often a blockface representative point stands in for a missing building point has not been
+  counted per address, and nothing here measures whether a register point is on the right building —
+  the Haro Street reading (§17.8) shows it can be the neighbouring house. The tie-break order is a
+  property of the file built today; a rebuilt index of a different edition has not been compared
+  against it.
+- **What the register does *not* fill.** A point with no register address within 50 m answers `null`
+  even when a register address exists 60 m away. The 50 m rule was chosen, not measured against a
+  street's real geometry, and 65,083 rows have no point at all.
 
 ### 17.19 Recipes
 
@@ -2287,8 +2499,8 @@ curl 'http://10.0.0.242:2323/v1/nearest?lat=49.2827&lon=-123.1207&of=Starbucks&k
 # An address, resolved
 curl 'http://10.0.0.242:2323/v1/geocode?q=12%20Main%20St%20Burnaby&country=ca&limit=3'
 
-# What is at this point
-curl 'http://10.0.0.242:2323/v1/reverse?lat=49.2827&lon=-123.1207&radius=50'
+# What is at this point — address (the map's), address_point (the Statistics Canada register, or null), places
+curl 'http://10.0.0.242:2323/v1/reverse?lat=49.2917124&lon=-123.1385431'
 
 # The full business card for one place
 curl 'http://10.0.0.242:2323/v1/place/N/123456'
