@@ -25,6 +25,11 @@
 //! never contain the separator. `blob_off` is relative to the start of the
 //! blob section.
 //!
+//! The file is built by the `nar-build` binary from the register's own CSVs;
+//! [`expand_street_type`], [`street_line`], [`format_postcode`],
+//! [`province_name`] and [`title_case`] are the field rules it applies, kept
+//! here so they are unit-tested rather than buried in the importer.
+//!
 //! Records are sorted by `(lat, lon)`, stably: two records at the same
 //! coordinate keep the order they were built in, which is what makes the
 //! nearest-point tie-break in [`AddressIndex::nearest`] deterministic.
@@ -106,6 +111,143 @@ fn round(value: f64, decimals: i32) -> f64 {
 /// A field cannot carry the separator or a record break: both become spaces.
 fn clean(field: &str) -> String {
     field.replace(['\t', '\n', '\r'], " ")
+}
+
+// ---------------------------------------------------------------------------
+// The register's field rules
+//
+// The CSVs spell a street type in the register's own abbreviations and a
+// province in a two-letter code. These turn one row into the six fields the
+// index stores, and they are pure so the importer cannot drift from them.
+// ---------------------------------------------------------------------------
+
+/// Expand the register's street-type abbreviation: `AVE` is `Avenue`, `RD` is
+/// `Road`.
+///
+/// The lookup is case-insensitive and the input is trimmed first. Anything not
+/// in the table comes back as it arrived (trimmed), which is what keeps the
+/// register's long tail — `TRAIL`, `CLOSE`, `GREEN`, `HTS` — readable rather
+/// than guessed at.
+pub fn expand_street_type(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let expanded = match trimmed.to_ascii_uppercase().as_str() {
+        "AVE" => "Avenue",
+        "ST" => "Street",
+        "RD" => "Road",
+        "DR" => "Drive",
+        "LN" | "LANE" => "Lane",
+        "PL" => "Place",
+        "CRES" => "Crescent",
+        "CRT" | "CT" => "Court",
+        "WAY" => "Way",
+        "HWY" => "Highway",
+        "BLVD" => "Boulevard",
+        "TERR" => "Terrace",
+        "PKWY" => "Parkway",
+        "SQ" => "Square",
+        "CIR" => "Circle",
+        "RTE" => "Route",
+        _ => return trimmed.to_string(),
+    };
+    expanded.to_string()
+}
+
+/// The street line: the name, the expanded type and the direction, in that
+/// order, single-spaced, with the empty parts left out.
+///
+/// `None` when all three are empty — a street that reads `" "` is worse than
+/// no street at all.
+pub fn street_line(name: &str, type_: &str, dir: &str) -> Option<String> {
+    let mut parts: Vec<String> = Vec::with_capacity(3);
+    let name = name.trim();
+    if !name.is_empty() {
+        parts.push(name.to_string());
+    }
+    let type_ = expand_street_type(type_);
+    if !type_.is_empty() {
+        parts.push(type_);
+    }
+    let dir = dir.trim();
+    if !dir.is_empty() {
+        parts.push(dir.to_string());
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" "))
+    }
+}
+
+/// The postal code in the form a Canadian writes it: `V5T2B4` is `V5T 2B4`.
+///
+/// Every space is dropped before the six characters are split, so a code that
+/// already carries its space is unchanged. Anything that is not six
+/// alphanumeric characters — an empty cell, a code with a trailing artefact —
+/// comes back trimmed and untouched, and an empty cell is `None`.
+pub fn format_postcode(raw: &str) -> Option<String> {
+    let compact: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
+    if compact.is_empty() {
+        return None;
+    }
+    if compact.len() == 6 && compact.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        let (head, tail) = compact.split_at(3);
+        return Some(format!("{head} {tail}"));
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+/// The province's full name from the register's two-letter abbreviation.
+///
+/// Case-insensitive and trimmed; `None` for a blank or unknown code, so the
+/// caller can fall back to the province the file itself came from.
+pub fn province_name(abbr: &str) -> Option<&'static str> {
+    let code = abbr.trim().to_ascii_uppercase();
+    Some(match code.as_str() {
+        "AB" => "Alberta",
+        "BC" => "British Columbia",
+        "MB" => "Manitoba",
+        "NB" => "New Brunswick",
+        "NL" => "Newfoundland and Labrador",
+        "NS" => "Nova Scotia",
+        "NT" => "Northwest Territories",
+        "NU" => "Nunavut",
+        "ON" => "Ontario",
+        "PE" => "Prince Edward Island",
+        "QC" => "Quebec",
+        "SK" => "Saskatchewan",
+        "YT" => "Yukon",
+        _ => return None,
+    })
+}
+
+/// A name that was mailed in capitals, in the shape a person writes it:
+/// `MORELL` is `Morell`, `GRAHAMS ROAD` is `Grahams Road`.
+///
+/// The first character of every whitespace-separated word is upper-cased and
+/// the rest lower-cased; the whitespace itself is left exactly as it was, so a
+/// double space in the register stays a double space rather than being
+/// silently tidied. It knows nothing of apostrophes or `Mc` — the register's
+/// mailing municipality is already the fallback field, never the first choice.
+pub fn title_case(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut at_word_start = true;
+    for ch in raw.chars() {
+        if ch.is_whitespace() {
+            out.push(ch);
+            at_word_start = true;
+        } else if at_word_start {
+            out.extend(ch.to_uppercase());
+            at_word_start = false;
+        } else {
+            out.extend(ch.to_lowercase());
+        }
+    }
+    out
 }
 
 /// Assemble the index file from `entries`.
@@ -570,5 +712,120 @@ mod tests {
         let index = AddressIndex::open(&path).unwrap();
         assert_eq!(index.len(), 1);
         assert!(AddressIndex::open(&dir.path().join("absent.bin")).is_err());
+    }
+
+    #[test]
+    fn every_street_type_the_register_abbreviates_is_expanded() {
+        let table = [
+            ("AVE", "Avenue"),
+            ("ST", "Street"),
+            ("RD", "Road"),
+            ("DR", "Drive"),
+            ("LN", "Lane"),
+            ("LANE", "Lane"),
+            ("PL", "Place"),
+            ("CRES", "Crescent"),
+            ("CRT", "Court"),
+            ("CT", "Court"),
+            ("WAY", "Way"),
+            ("HWY", "Highway"),
+            ("BLVD", "Boulevard"),
+            ("TERR", "Terrace"),
+            ("PKWY", "Parkway"),
+            ("SQ", "Square"),
+            ("CIR", "Circle"),
+            ("RTE", "Route"),
+        ];
+        for (abbr, expanded) in table {
+            assert_eq!(expand_street_type(abbr), expanded, "{abbr}");
+        }
+        // The register writes them in capitals; a lower-case cell still reads.
+        assert_eq!(expand_street_type("ave"), "Avenue");
+        assert_eq!(expand_street_type("  Cres \t"), "Crescent");
+    }
+
+    #[test]
+    fn a_street_type_the_table_does_not_know_comes_back_verbatim() {
+        // The register's long tail: 4,199 TRAILs in British Columbia alone.
+        assert_eq!(expand_street_type("TRAIL"), "TRAIL");
+        assert_eq!(expand_street_type("CLOSE"), "CLOSE");
+        assert_eq!(expand_street_type(" PK "), "PK");
+        assert_eq!(expand_street_type(""), "");
+        assert_eq!(expand_street_type("   "), "");
+    }
+
+    #[test]
+    fn a_street_line_joins_the_parts_that_exist_single_spaced() {
+        assert_eq!(
+            street_line("Dawson", "ST", "").as_deref(),
+            Some("Dawson Street")
+        );
+        assert_eq!(
+            street_line("Haro", "ST", "W").as_deref(),
+            Some("Haro Street W")
+        );
+        // A name with no type is the name alone, not a trailing space.
+        assert_eq!(street_line("Lakeside", "", "").as_deref(), Some("Lakeside"));
+        // A type with no name still reads.
+        assert_eq!(street_line("", "RD", "").as_deref(), Some("Road"));
+        // No name, no type, no direction: no street.
+        assert_eq!(street_line("", "", ""), None);
+        assert_eq!(street_line("  ", "\t", " "), None);
+    }
+
+    #[test]
+    fn a_postal_code_takes_its_space_after_the_third_character() {
+        assert_eq!(format_postcode("V5T2B4").as_deref(), Some("V5T 2B4"));
+        // Already written the way a Canadian writes it: unchanged.
+        assert_eq!(format_postcode("V5T 2B4").as_deref(), Some("V5T 2B4"));
+        assert_eq!(format_postcode("A0L1G0").as_deref(), Some("A0L 1G0"));
+        assert_eq!(format_postcode("").as_deref(), None);
+        assert_eq!(format_postcode("   ").as_deref(), None);
+        // Not six characters: trimmed and otherwise left alone.
+        assert_eq!(format_postcode(" A0L1G ").as_deref(), Some("A0L1G"));
+        assert_eq!(format_postcode("K1A 0A9x").as_deref(), Some("K1A 0A9x"));
+    }
+
+    #[test]
+    fn every_province_abbreviation_names_its_province() {
+        let table = [
+            ("AB", "Alberta"),
+            ("BC", "British Columbia"),
+            ("MB", "Manitoba"),
+            ("NB", "New Brunswick"),
+            ("NL", "Newfoundland and Labrador"),
+            ("NS", "Nova Scotia"),
+            ("NT", "Northwest Territories"),
+            ("NU", "Nunavut"),
+            ("ON", "Ontario"),
+            ("PE", "Prince Edward Island"),
+            ("QC", "Quebec"),
+            ("SK", "Saskatchewan"),
+            ("YT", "Yukon"),
+        ];
+        for (abbr, name) in table {
+            assert_eq!(province_name(abbr), Some(name), "{abbr}");
+        }
+        assert_eq!(province_name("bc"), Some("British Columbia"));
+        assert_eq!(province_name(" On "), Some("Ontario"));
+        // A blank cell and a code that is not a province: no answer.
+        assert_eq!(province_name(""), None);
+        assert_eq!(province_name("ZZ"), None);
+        assert_eq!(province_name("CAN"), None);
+    }
+
+    #[test]
+    fn a_mailed_municipality_in_capitals_is_title_cased() {
+        assert_eq!(title_case("MORELL"), "Morell");
+        assert_eq!(title_case("GRAHAMS ROAD"), "Grahams Road");
+        assert_eq!(title_case("CORNER BROOK"), "Corner Brook");
+        // Already in a readable shape: unchanged.
+        assert_eq!(title_case("Saint John"), "Saint John");
+        assert_eq!(title_case(""), "");
+        // The register's own spacing survives; only the letters change.
+        assert_eq!(
+            title_case("DIVISION NO.  5, SUBD. F"),
+            "Division No.  5, Subd. F"
+        );
     }
 }
